@@ -4,7 +4,7 @@
  * 如框架的 ResponseDto/分页包装,无需白名单即可展开)。
  *
  * 组成:
- *  - 极简 zip 读取(EOCD → central directory → local header;DEFLATE 用 zlib.inflateRaw)
+ *  - 极简 zip 读取(EOCD / zip64 EOCD → central directory → local header;DEFLATE 用 zlib.inflateRaw)
  *  - Maven 仓库发现(settings.xml localRepository、默认 ~/.m2/repository、用户配置)
  *  - 工作区 pom.xml 依赖坐标 → jar 定位(版本取目录内最新)
  *  - 简单类名 → {jar, entry} 索引(只读 central directory,不解压全部)
@@ -28,8 +28,36 @@ interface ZipEntryMeta {
 
 // zip 小端读取时的签名值(PK\x05\x06 等按 LE 解释)
 const EOCD_SIG = 0x06054b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
 const CDE_SIG = 0x02014b50;
 const LFH_SIG = 0x04034b50;
+/** 可选数字签名记录,合法地跟在 central directory 之后 */
+const DIGITAL_SIGNATURE_SIG = 0x05054b50;
+
+/** EOCD 的 16/32 位字段;条目数超 65535 时会被写成 0xFFFF/0xFFFFFFFF 占位 */
+interface ZipEocdFields {
+  total: number;
+  cdSize: number;
+  cdOffset: number;
+}
+
+/** central directory 布局:zip64 记录存在时优先采用其真实值 */
+interface ZipDirectoryLayout {
+  /** 声明的条目总数 */
+  declared: number;
+  cdSize: number;
+  cdOffset: number;
+  /** 条目数/尺寸来自 zip64 EOCD 记录 */
+  zip64: boolean;
+}
+
+/** central directory 扫描结果 */
+interface CentralDirectoryScan {
+  entries: ZipEntryMeta[];
+  /** end=cd 区正好读完;signature=遇到非 CDE 签名;truncated=记录跨越缓冲区末尾 */
+  stopped: "end" | "signature" | "truncated";
+}
 
 /** 在缓冲区尾部定位 EOCD 记录(zip 注释最长 64KB),返回缓冲区内的偏移 */
 function findEocdIndex(tail: Buffer): number {
@@ -43,13 +71,83 @@ function findEocdIndex(tail: Buffer): number {
   return -1;
 }
 
-/** 解析 central directory 缓冲区(cd 起点即目录起点) */
-function parseCentralDirectory(cd: Buffer, total: number): ZipEntryMeta[] {
-  const out: ZipEntryMeta[] = [];
+/** 读取 EOCD 的 16/32 位字段 */
+function readEocdFields(tail: Buffer, eocd: number): ZipEocdFields {
+  return {
+    total: tail.readUInt16LE(eocd + 10),
+    cdSize: tail.readUInt32LE(eocd + 12),
+    cdOffset: tail.readUInt32LE(eocd + 16),
+  };
+}
+
+/** EOCD 之前紧邻的 zip64 locator(PK\x06\x07)指向的 zip64 EOCD 记录偏移;无则 undefined */
+function zip64RecordOffset(tail: Buffer, eocd: number): number | undefined {
+  const locator = eocd - 20;
+  if (locator < 0 || tail.readUInt32LE(locator) !== ZIP64_LOCATOR_SIG) {
+    return undefined;
+  }
+  const offset = Number(tail.readBigUInt64LE(locator + 8));
+  return Number.isSafeInteger(offset) && offset >= 0 ? offset : undefined;
+}
+
+/** 未启用 zip64 时按 EOCD 字段建布局 */
+function plainLayout(fields: ZipEocdFields): ZipDirectoryLayout {
+  return { declared: fields.total, cdSize: fields.cdSize, cdOffset: fields.cdOffset, zip64: false };
+}
+
+/** 用 zip64 EOCD 记录(PK\x06\x06)覆盖 16/32 位占位字段;记录无效时退回 EOCD 字段 */
+function withZip64Record(fields: ZipEocdFields, record: Buffer): ZipDirectoryLayout {
+  if (record.length < 56 || record.readUInt32LE(0) !== ZIP64_EOCD_SIG) {
+    return plainLayout(fields);
+  }
+  return {
+    declared: Number(record.readBigUInt64LE(32)),
+    cdSize: Number(record.readBigUInt64LE(40)),
+    cdOffset: Number(record.readBigUInt64LE(48)),
+    zip64: true,
+  };
+}
+
+/** 有 zip64 记录则用其真实字段,否则按 EOCD 的 16/32 位字段 */
+function layoutFromRecord(fields: ZipEocdFields, record: Buffer | undefined): ZipDirectoryLayout {
+  return record ? withZip64Record(fields, record) : plainLayout(fields);
+}
+
+/** 剩余字节是否全是 0(cd 区尾部的对齐填充,不应视为损坏) */
+function isAllZero(buf: Buffer, from: number): boolean {
+  for (let i = from; i < buf.length; i++) {
+    if (buf[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 扫描 central directory 缓冲区(cd 起点即目录起点)。
+ * 解析到 cd 区耗尽为止,不再被 EOCD 的 16 位条目数截断——条目数超 65535 的
+ * fat jar 因此能完整索引;中断原因由 stopped 回报,供调用方写告警。
+ */
+function parseCentralDirectory(cd: Buffer): CentralDirectoryScan {
+  const entries: ZipEntryMeta[] = [];
   let p = 0;
-  for (let k = 0; k < total; k++) {
-    if (p + 46 > cd.length || cd.readUInt32LE(p) !== CDE_SIG) {
-      break;
+  for (;;) {
+    if (p >= cd.length) {
+      return { entries, stopped: "end" };
+    }
+    if (p + 4 > cd.length) {
+      return { entries, stopped: "truncated" };
+    }
+    const sig = cd.readUInt32LE(p);
+    // 可选数字签名记录:合法结束;全 0 的尾部对齐填充同样不算损坏
+    if (sig === DIGITAL_SIGNATURE_SIG || (sig === 0 && isAllZero(cd, p))) {
+      return { entries, stopped: "end" };
+    }
+    if (sig !== CDE_SIG) {
+      return { entries, stopped: "signature" };
+    }
+    if (p + 46 > cd.length) {
+      return { entries, stopped: "truncated" };
     }
     const method = cd.readUInt16LE(p + 10);
     const compressedSize = cd.readUInt32LE(p + 20);
@@ -57,11 +155,40 @@ function parseCentralDirectory(cd: Buffer, total: number): ZipEntryMeta[] {
     const extraLen = cd.readUInt16LE(p + 30);
     const commentLen = cd.readUInt16LE(p + 32);
     const localOffset = cd.readUInt32LE(p + 42);
+    const next = p + 46 + nameLen + extraLen + commentLen;
+    if (next > cd.length) {
+      return { entries, stopped: "truncated" };
+    }
     const name = cd.toString("utf8", p + 46, p + 46 + nameLen);
-    out.push({ name, method, compressedSize, localOffset });
-    p += 46 + nameLen + extraLen + commentLen;
+    entries.push({ name, method, compressedSize, localOffset });
+    p = next;
   }
-  return out;
+}
+
+/** 条目数与 EOCD 声明不一致、或 cd 区提前中断时的告警(正常 jar 恒为空) */
+function directoryWarnings(scan: CentralDirectoryScan, layout: ZipDirectoryLayout): string[] {
+  const parsed = scan.entries.length;
+  if (parsed === layout.declared && scan.stopped === "end") {
+    return [];
+  }
+  const parts: string[] = [];
+  const countMismatch = parsed !== layout.declared;
+  // 声明数正好停在 16 位上限、实际却更多:说明 zip64 记录缺失,而不是文件损坏
+  const cappedWithoutZip64 = countMismatch && !layout.zip64 && layout.declared === 0xffff && parsed > layout.declared;
+  if (parsed !== layout.declared) {
+    // 65535/70000 这类写法在「声明少于实际」与「声明多于实际」两种方向上同样可读
+    parts.push(`条目数不完整 ${Math.min(parsed, layout.declared)}/${Math.max(parsed, layout.declared)}`);
+  }
+  if (scan.stopped !== "end") {
+    const reason = scan.stopped === "truncated" ? "记录被截断" : "签名不符";
+    parts.push(`central directory 在第 ${parsed} 条后中断(${reason})`);
+  }
+  if (cappedWithoutZip64) {
+    parts.push("EOCD 条目数停在 16 位上限 65535 且无 zip64 记录");
+  } else if (countMismatch) {
+    parts.push("zip64 或文件损坏?");
+  }
+  return [parts.join(",")];
 }
 
 /**
@@ -102,18 +229,22 @@ class ZipSource {
 }
 
 /** 经定位读取获取 jar 的全部条目(只读 EOCD 尾区 + central directory 区) */
-function readDirectory(src: ZipSource): Map<string, ZipEntryMeta> {
+function readDirectory(src: ZipSource): { entries: Map<string, ZipEntryMeta>; warnings: string[] } {
   const tailSize = Math.min(src.size, 22 + 0xffff);
   const tail = src.read(src.size - tailSize, tailSize);
   const eocd = findEocdIndex(tail);
   if (eocd < 0) {
     throw new Error("zip: 未找到 EOCD");
   }
-  const total = tail.readUInt16LE(eocd + 10);
-  const cdSize = tail.readUInt32LE(eocd + 12);
-  const cdOffset = tail.readUInt32LE(eocd + 16);
-  const cd = src.read(cdOffset, cdSize);
-  return new Map(parseCentralDirectory(cd, total).map((e) => [e.name, e]));
+  const z64 = zip64RecordOffset(tail, eocd);
+  const layout = layoutFromRecord(readEocdFields(tail, eocd), z64 === undefined ? undefined : src.read(z64, 56));
+  // 损坏的 cdSize 可能是 0xFFFFFFFF 占位,按剩余文件长度收敛,避免巨量分配
+  const cd = src.read(layout.cdOffset, Math.min(layout.cdSize, Math.max(0, src.size - layout.cdOffset)));
+  const scan = parseCentralDirectory(cd);
+  return {
+    entries: new Map(scan.entries.map((e) => [e.name, e])),
+    warnings: directoryWarnings(scan, layout),
+  };
 }
 
 /** 读取 jar 的全部条目元数据(内存中完整 zip 缓冲区;不解压) */
@@ -122,10 +253,9 @@ export function readZipEntries(buf: Buffer): ZipEntryMeta[] {
   if (eocd < 0) {
     throw new Error("zip: 未找到 EOCD");
   }
-  const total = buf.readUInt16LE(eocd + 10);
-  const cdSize = buf.readUInt32LE(eocd + 12);
-  const cdOffset = buf.readUInt32LE(eocd + 16);
-  return parseCentralDirectory(buf.subarray(cdOffset, cdOffset + cdSize), total);
+  const z64 = zip64RecordOffset(buf, eocd);
+  const layout = layoutFromRecord(readEocdFields(buf, eocd), z64 === undefined ? undefined : buf.subarray(z64, z64 + 56));
+  return parseCentralDirectory(buf.subarray(layout.cdOffset, layout.cdOffset + layout.cdSize)).entries;
 }
 
 /** 通过定位读取回调取单个条目数据(read 返回 [offset, offset+length) 的内容) */
@@ -263,8 +393,12 @@ export class JarClassIndex {
     try {
       const src = ZipSource.open(jarPath);
       try {
-        const val = { src, entries: readDirectory(src) };
+        const dir = readDirectory(src);
+        const val = { src, entries: dir.entries };
         this.jarCache.set(jarPath, val);
+        for (const w of dir.warnings) {
+          this.warnings.push(`jar ${jarPath}: ${w}`);
+        }
         return val;
       } catch (err) {
         src.close();
@@ -476,11 +610,10 @@ async function readEmbeddedPomXml(jarPath: string): Promise<string | undefined> 
     if (eocd < 0) {
       return undefined;
     }
-    const total = tail.readUInt16LE(eocd + 10);
-    const cdSize = tail.readUInt32LE(eocd + 12);
-    const cdOffset = tail.readUInt32LE(eocd + 16);
-    const cd = await readAt(cdOffset, cdSize);
-    const pom = parseCentralDirectory(cd, total).find((e) =>
+    const z64 = zip64RecordOffset(tail, eocd);
+    const layout = layoutFromRecord(readEocdFields(tail, eocd), z64 === undefined ? undefined : await readAt(z64, 56));
+    const cd = await readAt(layout.cdOffset, Math.min(layout.cdSize, Math.max(0, size - layout.cdOffset)));
+    const pom = parseCentralDirectory(cd).entries.find((e) =>
       /^META-INF\/maven\/[^/]+\/[^/]+\/pom\.xml$/.test(e.name)
     );
     if (!pom) {
