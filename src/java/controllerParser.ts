@@ -8,7 +8,7 @@ import { normalizeStatus } from "./httpStatus";
 import { adviceMatchesController, collectExceptionAdvices, ExceptionAdvice } from "./exceptionAdvice";
 import {
   annArray, annBool, annStr, AnnotationInfo, ClassInfo, EndpointFlavor, EndpointInfo, findAnn,
-  ParseResult, ParameterInfo, RequestBodyInfo, ResponseInfo, SecurityRequirement, TypeIndex,
+  MappingCondition, ParseResult, ParameterInfo, RequestBodyInfo, ResponseInfo, SecurityRequirement, TypeIndex,
 } from "./model";
 import { schemaExample, schemaDescription } from "./schemaResolver";
 import { ParsedFile, resolveScopedType, typeScopeOf } from "./typeIndex";
@@ -197,6 +197,8 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
 
       // 类级媒体类型:JAX-RS @Consumes/@Produces + Spring 类级 @RequestMapping(继承链最近声明)
       const classMedia = classMediaTypesOf(hierarchy);
+      // 类级映射的 params/headers 条件(继承链上最近的 @RequestMapping)
+      const classConditions = classMappingConditionsOf(hierarchy);
 
       // 收集方法:本类声明的 + 继承链上未被覆写的父类/接口方法(具体类型优先)
       const methodHits = collectMethodHits(site, chain);
@@ -366,6 +368,11 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
         const produces = flavor === "jaxrs"
           ? jaxrsProduces
           : uniqueMediaTypes([...jaxrsProduces, ...springProduces]);
+        // Spring 映射的 params/headers 路由条件(方法级 + 类级,原文透传)
+        const mappingConditions =
+          flavor === "spring-mvc" || flavor === "feign"
+            ? [...springMappingConditionsOf(methodAnnotations, "method"), ...classConditions]
+            : [];
 
         for (const m of mappings) {
           for (const mp of m.paths) {
@@ -386,6 +393,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
                 classJavadoc,
                 consumes,
                 produces,
+                mappingConditions,
                 ruleSummary,
                 ruleDescAppend,
                 index,
@@ -900,6 +908,43 @@ function springMediaTypesOf(annotations: AnnotationInfo[]): MediaTypes {
 }
 
 /**
+ * Spring 映射注解的 params/headers 路由条件(原文透传,数组逐条,不做表达式求值)。
+ * source=method 读当前方法上的映射注解;source=class 读继承链上最近的类级 @RequestMapping
+ * (与 classBasePaths/classMediaTypesOf 的 findMergedAnnotation 口径一致)。
+ */
+function springMappingConditionsOf(annotations: AnnotationInfo[], source: MappingCondition["source"]): MappingCondition[] {
+  const mapping =
+    source === "method"
+      ? findAnn(annotations, ...SPRING_MAPPING_NAMES)
+      : findAnn(annotations, "RequestMapping");
+  if (!mapping) {
+    return [];
+  }
+  const out: MappingCondition[] = [];
+  for (const kind of ["params", "headers"] as const) {
+    const expressions = annArray(mapping.args, kind).filter((e) => e.trim());
+    if (expressions.length) {
+      out.push({ source, kind, expressions });
+    }
+  }
+  return out;
+}
+
+/** 类级路由条件:继承链上最近的类级 @RequestMapping(无则空) */
+function classMappingConditionsOf(hierarchy: TypeSite[]): MappingCondition[] {
+  for (const site of hierarchy) {
+    const conditions = springMappingConditionsOf(site.typeAnnotations, "class");
+    if (conditions.length) {
+      return conditions;
+    }
+    if (findAnn(site.typeAnnotations, "RequestMapping")) {
+      break;
+    }
+  }
+  return [];
+}
+
+/**
  * 类级媒体类型:JAX-RS @Consumes/@Produces 取具体类型声明;
  * Spring 类级映射取继承链上最近的 @RequestMapping(与 classBasePaths 的 findMergedAnnotation 口径一致)。
  */
@@ -938,6 +983,8 @@ interface EndpointArgs {
   classJavadoc: ReturnType<typeof parseJavadoc>;
   consumes: string[];
   produces: string[];
+  /** Spring 映射的 params/headers 路由条件(方法级 + 类级,原文透传) */
+  mappingConditions: MappingCondition[];
   /** api.name 规则覆盖(summary 用;swagger 注解仍优先) */
   ruleSummary?: string;
   /** method.description 规则追加到 description */
@@ -1206,6 +1253,7 @@ function buildEndpoint(pf: ParsedFile, warnings: string[], a: EndpointArgs): End
     methodRange: methodRangeOf(a.method),
     deprecated: !!findAnn(a.methodAnnotations, "Deprecated"),
     ...(a.security.length ? { security: a.security } : {}),
+    ...(a.mappingConditions.length ? { mappingConditions: a.mappingConditions } : {}),
   };
 }
 

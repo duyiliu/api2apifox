@@ -54,6 +54,7 @@ export async function analyzeProject(request: AnalyzeProjectRequest): Promise<Pr
     rules: helperProperties,
     enumFieldDoc: config.enumFieldDoc,
     securityDocMode: config.securityDocMode,
+    conditionDocMode: config.conditionDocMode,
     folderOf,
     pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
     pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,

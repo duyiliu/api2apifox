@@ -379,8 +379,9 @@ export function activate(context: vscode.ExtensionContext): void {
       rules: await loadHelperProperties(),
       enumFieldDoc: settings.enumFieldDoc,
       securityDocMode: settings.securityDocMode,
+      conditionDocMode: settings.conditionDocMode,
       // 目录命名、依赖 jar 索引与 application 路径前缀无法从 Java 源码派生,纳入结果缓存键,避免设置变化后复用旧结果
-      cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
+      cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, settings.conditionDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
       // 接口路径前缀:按 Controller 源文件所属模块取 application 配置里的 context-path / servlet.path / base-path
       pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
       pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,
@@ -554,6 +555,7 @@ export function activate(context: vscode.ExtensionContext): void {
     "apifoxHelper.helperProperties.enabled",
     "apifoxHelper.helperProperties.enumFieldDoc",
     "apifoxHelper.securityDocMode",
+    "apifoxHelper.conditionDocMode",
     "apifoxHelper.dependencyRepos",
     "apifoxHelper.dependencyJars",
     "apifoxHelper.openapiInfoVersion",

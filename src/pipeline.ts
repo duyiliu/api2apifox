@@ -1,5 +1,5 @@
 import { parseControllers } from "./java/controllerParser";
-import { EndpointInfo, SourceFile } from "./java/model";
+import { EndpointInfo, MappingCondition, ParameterInfo, SourceFile } from "./java/model";
 import { ClassInfo } from "./java/model";
 import { buildIndex, parseJava, ParsedFile } from "./java/typeIndex";
 import { buildOpenApi, OpenApiSpec } from "./openapi/builder";
@@ -9,9 +9,26 @@ import { HelperProperties } from "./config/helperProperties";
  * 同 method+path 的跨风格重复(如 Feign 接口与 Controller 声明了同一接口):
  * 保留 Spring MVC Controller 版本(文档的 source of truth),其余丢弃。
  * 不去重会导致上传时把 Controller 接口传进 Feign 接口名的目录。
+ *
+ * 同 flavor 的同 method+path 重复分两种:
+ *  - 带 params/headers 路由条件的条件路由(如同一个 Controller 的 @GetMapping(params="v=1") 与
+ *    @GetMapping(params="v=2")):OpenAPI 的 method+path 键无法区分,只保留先出现者,
+ *    丢弃项记录在 dropped 里由调用方产出告警/可选写入文档,不再静默。
+ *  - 无条件的真重复:保持现状静默语义(Spring sticky),不产生 dropped 记录。
  */
 export function dedupeEndpoints(endpoints: EndpointInfo[]): EndpointInfo[] {
+  return dedupeEndpointsWithDropped(endpoints).kept;
+}
+
+export interface DedupeResult {
+  kept: EndpointInfo[];
+  /** 同 method+path 同 flavor 冲突下被丢弃的端点(顺序与输入一致) */
+  dropped: EndpointInfo[];
+}
+
+export function dedupeEndpointsWithDropped(endpoints: EndpointInfo[]): DedupeResult {
   const seen = new Map<string, EndpointInfo>();
+  const dropped: EndpointInfo[] = [];
   for (const ep of endpoints) {
     const key = `${ep.method} ${ep.path}`;
     const existing = seen.get(key);
@@ -21,9 +38,138 @@ export function dedupeEndpoints(endpoints: EndpointInfo[]): EndpointInfo[] {
     }
     if (existing.flavor !== "spring-mvc" && ep.flavor === "spring-mvc") {
       seen.set(key, ep);
+    } else if (existing.flavor === ep.flavor) {
+      dropped.push(ep);
     }
   }
-  return [...seen.values()];
+  return { kept: [...seen.values()], dropped };
+}
+
+/** 条件路由文档化模式:off(默认)只告警;description 把条件写进描述;query 把条件提升为参数 */
+export type ConditionDocMode = "off" | "description" | "query";
+
+/** 端点是否声明了 params/headers 路由条件 */
+function hasMappingConditions(ep: EndpointInfo): boolean {
+  return !!ep.mappingConditions?.length;
+}
+
+/** 路由条件的可读文本(告警与描述共用):params="v=1"、"v=2";headers="X-V=1" */
+function conditionTextOf(ep: EndpointInfo): string {
+  return (ep.mappingConditions ?? [])
+    .map((c) => `${c.kind}=${c.expressions.map((e) => `"${e}"`).join(",")}`)
+    .join("; ");
+}
+
+/** dedupe 丢弃的条件路由端点告警:指明两处 Controller.method 与各自条件 */
+function conditionDropWarnings(dropped: EndpointInfo[], kept: EndpointInfo[]): string[] {
+  const keptByKey = new Map(kept.map((e) => [`${e.method} ${e.path}`, e]));
+  const warnings: string[] = [];
+  for (const ep of dropped) {
+    if (!hasMappingConditions(ep)) {
+      continue;
+    }
+    const winner = keptByKey.get(`${ep.method} ${ep.path}`);
+    const winnerName = winner ? `${winner.controller}.${winner.methodName ?? winner.operationId}` : "(未知)";
+    warnings.push(
+      `${ep.controller}.${ep.methodName ?? ep.operationId}: 条件路由与 ${winnerName} 冲突(${ep.method} ${ep.path}),` +
+        `已按声明顺序保留 ${winnerName};被丢弃条件:${conditionTextOf(ep)};` +
+        `保留方条件:${winner && hasMappingConditions(winner) ? conditionTextOf(winner) : "无"}`
+    );
+  }
+  return warnings;
+}
+
+/**
+ * 把单条 Spring 条件表达式转成参数描述。
+ * 支持 `name`、`!name`、`name=value`、`name!=value`;其余形态返回 undefined(表达式原文进描述)。
+ */
+function parseConditionParam(
+  raw: string,
+  kind: MappingCondition["kind"]
+): { name: string; in: "query" | "header"; enumValue?: string } | undefined {
+  const trimmed = raw.trim();
+  const match = /^(!?)([A-Za-z0-9_\-.]+)\s*(?:(!?=)\s*(.+))?$/.exec(trimmed);
+  if (!match) {
+    return undefined;
+  }
+  const [, neg, rawName, op, rawValue] = match;
+  const name = rawName.trim();
+  if (!name) {
+    return undefined;
+  }
+  const loc: "query" | "header" = kind === "headers" ? "header" : "query";
+  if (!op || rawValue === undefined) {
+    return { name, in: loc };
+  }
+  const value = rawValue.trim().replace(/^["']|["']$/g, "");
+  // 仅正条件 name=value 保守标注单值 enum;!= 与 !name 没有确定取值
+  const enumValue = neg === "!" || op === "!=" ? undefined : value;
+  return { name, in: loc, enumValue };
+}
+
+/**
+ * 应用条件路由文档化(作用于 dedupe 后被丢弃的同 flavor 条件端点,以及保留端点):
+ *  - description:把被丢弃接口的条件文本追加进保留端点的描述;
+ *  - query:在 description 基础上,额外把可解析为参数名的条件提升为 query/header 参数
+ *    (required,单值条件保守标注 enum);
+ *  - off/未设置:不改任何端点(仅告警,历史语义)。
+ * 返回新的保留端点列表(浅拷贝后修改,不改入参)。
+ */
+function applyConditionDoc(kept: EndpointInfo[], dropped: EndpointInfo[], mode: ConditionDocMode | undefined): EndpointInfo[] {
+  if (!mode || mode === "off") {
+    return kept;
+  }
+  const keptOut = kept.map((e) => ({ ...e }));
+  const keptOutByKey = new Map(keptOut.map((e) => [`${e.method} ${e.path}`, e]));
+  for (const ep of dropped) {
+    if (!hasMappingConditions(ep)) {
+      continue;
+    }
+    const target = keptOutByKey.get(`${ep.method} ${ep.path}`);
+    if (!target) {
+      continue;
+    }
+    const droppedName = `${ep.controller}.${ep.methodName ?? ep.operationId}`;
+    const note =
+      `条件路由:${droppedName}(仅当 ${conditionTextOf(ep)} 时生效)` +
+      `与本接口共用 ${ep.method} ${ep.path},未单独生成 operation`;
+    target.description = target.description ? `${target.description}\n${note}` : note;
+    if (mode === "query") {
+      for (const cond of ep.mappingConditions ?? []) {
+        const loc: "query" | "header" = cond.kind === "headers" ? "header" : "query";
+        for (const expr of cond.expressions) {
+          const parsed = parseConditionParam(expr, cond.kind);
+          const label = `路由条件 ${cond.kind}="${expr}"(${droppedName})`;
+          if (!parsed) {
+            target.description += `\n无法参数化的路由条件:${label}`;
+            continue;
+          }
+          const existingParam = target.parameters.find((p) => p.name === parsed.name && p.in === loc);
+          if (existingParam) {
+            existingParam.description = existingParam.description
+              ? `${existingParam.description}\n${label}`
+              : label;
+            continue;
+          }
+          const param: ParameterInfo = {
+            name: parsed.name,
+            in: loc,
+            typeText: "String",
+            required: true,
+            description: label,
+            annotations: [],
+          };
+          if (parsed.enumValue !== undefined) {
+            // 单值条件保守标注 enum(经 extension 字段进 schema,builder 侧处理)
+            param.description += `(取值 ${parsed.enumValue})`;
+            param.enumValue = parsed.enumValue;
+          }
+          target.parameters.push(param);
+        }
+      }
+    }
+  }
+  return keptOut;
 }
 
 export interface AnalyzeOptions {
@@ -38,6 +184,11 @@ export interface AnalyzeOptions {
   enumFieldDoc?: boolean;
   /** 鉴权注解的输出方式:description(默认) 追加到接口描述尾部;extension 写入 x-permission/x-roles */
   securityDocMode?: "description" | "extension";
+  /**
+   * 同 method+path 条件路由(params/headers)被 dedupe 丢弃时的文档化方式:
+   * off(默认)仅告警;description 把条件写进保留端点描述;query 再把可解析条件提升为 required 参数。
+   */
+  conditionDocMode?: ConditionDocMode;
   /** 接口路径前缀(按 Controller 源文件取所属模块);未命中或为空时不拼接(与旧行为一致) */
   pathPrefixOf?: (fsPath: string) => string;
   /** 前缀来源与解析失败(如 `已应用 context-path=/api-xxx（application.yml）`),并入 warnings 让用户可见 */
@@ -143,7 +294,8 @@ function run(files: SourceFile[], options: AnalyzeOptions, endpointFilter?: (ep:
   const index = buildIndex(parsed);
   index.jarLookup = options.jarLookup;
   const parseResult = parseControllers(parsed, options.rules, index);
-  const all = applyPathPrefix(dedupeEndpoints(parseResult.endpoints), options.pathPrefixOf);
+  const deduped = dedupeEndpointsWithDropped(parseResult.endpoints);
+  const all = applyPathPrefix(applyConditionDoc(deduped.kept, deduped.dropped, options.conditionDocMode), options.pathPrefixOf);
   const kept = endpointFilter ? all.filter(endpointFilter) : all;
   const filtered = { ...parseResult, endpoints: kept };
   const { spec } = buildOpenApi(filtered, index, {
@@ -155,7 +307,12 @@ function run(files: SourceFile[], options: AnalyzeOptions, endpointFilter?: (ep:
     securityDocMode: options.securityDocMode,
     folderOf: options.folderOf,
   });
-  const warnings = collectWarnings(parsed, parseResult.warnings, kept, endpointFilter);
+  const warnings = collectWarnings(
+    parsed,
+    [...parseResult.warnings, ...conditionDropWarnings(deduped.dropped, deduped.kept)],
+    kept,
+    endpointFilter
+  );
   return { spec, endpoints: kept, warnings: mergePrefixWarnings(warnings, options) };
 }
 
@@ -184,6 +341,7 @@ function optionsCacheKey(opts: AnalyzeOptions): string {
     opts.pageStyle ?? "",
     opts.enumFieldDoc ?? false,
     opts.securityDocMode ?? "",
+    opts.conditionDocMode ?? "",
     (opts.pathPrefixWarnings ?? []).join("\u0000"),
     opts.cacheKey ?? "",
     opts.rules
@@ -277,10 +435,11 @@ export class AnalyzeCache {
     const index = buildIndex(parsed);
     index.jarLookup = opts.jarLookup;
     const parseResult = parseControllers(parsed, opts.rules, index);
-    const all = applyPathPrefix(dedupeEndpoints(parseResult.endpoints), opts.pathPrefixOf);
+    const deduped = dedupeEndpointsWithDropped(parseResult.endpoints);
+    const all = applyPathPrefix(applyConditionDoc(deduped.kept, deduped.dropped, opts.conditionDocMode), opts.pathPrefixOf);
     const kept = endpointFilter ? all.filter(endpointFilter) : all;
-    const deduped = { ...parseResult, endpoints: kept };
-    const { spec } = buildOpenApi(deduped, index, {
+    const filtered = { ...parseResult, endpoints: kept };
+    const { spec } = buildOpenApi(filtered, index, {
       title: opts.title,
       openapiInfoVersion: opts.openapiInfoVersion,
       pageStyle: opts.pageStyle,
@@ -289,7 +448,12 @@ export class AnalyzeCache {
       securityDocMode: opts.securityDocMode,
       folderOf: opts.folderOf,
     });
-    const warnings = collectWarnings(parsed, parseResult.warnings, kept, endpointFilter);
+    const warnings = collectWarnings(
+      parsed,
+      [...parseResult.warnings, ...conditionDropWarnings(deduped.dropped, deduped.kept)],
+      kept,
+      endpointFilter
+    );
     const output = { spec, endpoints: kept, warnings: mergePrefixWarnings(warnings, opts) };
     // 缓存存副本:调用方(如 syncToApifox)会原地 push warnings,不能污染缓存
     this.lastResult = { key, output: { ...output, warnings: [...output.warnings] } };

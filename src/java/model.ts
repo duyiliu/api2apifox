@@ -80,6 +80,8 @@ export interface ParameterInfo {
   description?: string;
   example?: string;
   defaultValue?: string;
+  /** 路由条件参数的单值标注(来自 params="name=value" 的正条件);写入 schema.enum */
+  enumValue?: string;
   /** 参数级注解(用于 Bean Validation 约束映射) */
   annotations?: AnnotationInfo[];
 }
@@ -113,6 +115,19 @@ export interface SecurityRequirement {
 
 /** 接口来源风格 */
 export type EndpointFlavor = "spring-mvc" | "jaxrs" | "feign" | "actuator";
+
+/**
+ * Spring 映射注解(@RequestMapping 及 @GetMapping 等派生注解)的 params/headers 条件。
+ * 条件表达式原文透传(如 "v=2"、"!debug"、"X-Version=1"),不做求值/必填推断。
+ */
+export interface MappingCondition {
+  /** 条件声明位置:方法级 mapping 注解 / 类级 @RequestMapping */
+  source: "method" | "class";
+  /** 条件种类:params(query 参数条件) / headers(请求头条件) */
+  kind: "params" | "headers";
+  /** 注解里声明的顺序化条件表达式文本(数组逐条) */
+  expressions: string[];
+}
 
 export interface EndpointInfo {
   /** GET/POST/... */
@@ -156,6 +171,8 @@ export interface EndpointInfo {
   deprecated?: boolean;
   /** 类级 + 方法级鉴权要求(原文透传,方法级不覆盖类级);无鉴权注解时为 undefined */
   security?: SecurityRequirement[];
+  /** 方法级 + 类级 Spring 映射的 params/headers 路由条件(原文透传);无则 undefined */
+  mappingConditions?: MappingCondition[];
 }
 
 export interface ParseResult {

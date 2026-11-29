@@ -18,6 +18,7 @@
     "pageTypeStyle": { "enum": ["mybatis-plus", "spring-data"] },
     "folderNameSource": { "enum": ["tag", "controller"] },
     "securityDocMode": { "enum": ["description", "extension"], "default": "description" },
+    "conditionDocMode": { "enum": ["off", "description", "query"], "default": "off" },
     "rootFolderName": { "type": "string" },
     "updateFolderOfChangedEndpoint": { "type": "boolean", "default": true },
     "deleteUnmatchedResources": { "type": "boolean", "default": false },

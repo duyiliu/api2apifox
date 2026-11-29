@@ -44,6 +44,12 @@ export interface ResolvedConfig {
   /** 鉴权注解输出方式:description(默认) 写进接口描述尾部;extension 写入 x-permission/x-roles */
   securityDocMode: "description" | "extension";
   /**
+   * 同 method+path 条件路由(params/headers)被 dedupe 丢弃时的文档化方式:
+   * off(默认)仅告警;description 把条件写进保留端点描述;query 再把可解析条件提升为 required 参数。
+   * 可选:测试/外部调用方的 config 字面量未提供时按 off 处理。
+   */
+  conditionDocMode?: "off" | "description" | "query";
+  /**
    * 是否读取 application 配置并把 server.servlet.context-path / spring.mvc.servlet.path /
    * spring.webflux.base-path 拼到接口路径前。缺省视为开启;false 回到不读取配置的旧行为。
    */

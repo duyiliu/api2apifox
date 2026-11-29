@@ -26,6 +26,7 @@ interface FileConfig {
   schemaFolderId?: unknown;
   helperProperties?: unknown;
   securityDocMode?: unknown;
+  conditionDocMode?: unknown;
   applySpringPathPrefix?: unknown;
   dependencyRepos?: unknown;
   dependencyJars?: unknown;
@@ -56,6 +57,7 @@ export interface ConfigOverrides {
   helperPropertiesEnabled?: boolean;
   enumFieldDoc?: boolean;
   securityDocMode?: "description" | "extension";
+  conditionDocMode?: "off" | "description" | "query";
   applySpringPathPrefix?: boolean;
   dependencyRepos?: string[];
   dependencyJars?: string[];
@@ -121,6 +123,7 @@ export function resolveConfig(
     helperPropertiesEnabled: true,
     enumFieldDoc: false,
     securityDocMode: "description",
+    conditionDocMode: "off",
     // 默认读取 application 配置补齐真实路径前缀(网关/context-path 项目);关闭后产物与旧版本一致
     applySpringPathPrefix: true,
     dependencyRepos: [],
@@ -159,6 +162,7 @@ export function resolveConfig(
   applyFile(config, sources, "helperPropertiesEnabled", booleanValue(helper.enabled, "helperProperties.enabled", diagnostics), fileSource);
   applyFile(config, sources, "enumFieldDoc", booleanValue(helper.enumFieldDoc, "helperProperties.enumFieldDoc", diagnostics), fileSource);
   applyFile(config, sources, "securityDocMode", enumValue(fileConfig.securityDocMode, "securityDocMode", ["description", "extension"], diagnostics), fileSource);
+  applyFile(config, sources, "conditionDocMode", enumValue(fileConfig.conditionDocMode, "conditionDocMode", ["off", "description", "query"], diagnostics), fileSource);
   applyFile(config, sources, "applySpringPathPrefix", booleanValue(fileConfig.applySpringPathPrefix, "applySpringPathPrefix", diagnostics), fileSource);
   applyFile(config, sources, "dependencyRepos", stringArrayValue(fileConfig.dependencyRepos, "dependencyRepos", diagnostics), fileSource);
   applyFile(config, sources, "dependencyJars", stringArrayValue(fileConfig.dependencyJars, "dependencyJars", diagnostics), fileSource);
@@ -178,6 +182,8 @@ export function resolveConfig(
   applyEnv(config, sources, "endpointConflictBehavior", env.API2APIFOX_ENDPOINT_CONFLICT, "API2APIFOX_ENDPOINT_CONFLICT", parseEnvConflict, diagnostics);
   applyEnv(config, sources, "schemaConflictBehavior", env.API2APIFOX_SCHEMA_CONFLICT, "API2APIFOX_SCHEMA_CONFLICT", parseEnvConflict, diagnostics);
   applyEnv(config, sources, "applySpringPathPrefix", env.API2APIFOX_APPLY_SPRING_PATH_PREFIX, "API2APIFOX_APPLY_SPRING_PATH_PREFIX", parseEnvBoolean, diagnostics);
+  applyEnv(config, sources, "conditionDocMode", env.API2APIFOX_CONDITION_DOC_MODE, "API2APIFOX_CONDITION_DOC_MODE",
+    (raw) => (["off", "description", "query"].includes(raw) ? (raw as "off" | "description" | "query") : undefined), diagnostics);
 
   for (const [key, value] of Object.entries(overrides) as [keyof ConfigOverrides, ConfigOverrides[keyof ConfigOverrides]][]) {
     if (key === "configFile" || key === "token" || value === undefined || key === "title" || key === "openapiInfoVersion") {
@@ -234,6 +240,7 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "schemaFolderId",
     "helperProperties",
     "securityDocMode",
+    "conditionDocMode",
     "applySpringPathPrefix",
     "dependencyRepos",
     "dependencyJars",
