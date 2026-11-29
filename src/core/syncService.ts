@@ -178,7 +178,7 @@ function endpointIndex(
   return { endpoints: links.links, endpointLinks: { mode, ...(reason ? { reason } : {}), ...(statuses ? { statuses } : {}) } };
 }
 
-export function hasImportFailures(result: SyncResult): boolean {
+export function hasImportFailures(result: Pick<SyncResult, "errors" | "counters">): boolean {
   if (result.errors.length > 0) {
     return true;
   }

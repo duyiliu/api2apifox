@@ -3,7 +3,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { ApifoxClient } from "./apifox/client";
 import { errorMessage, ensureToken, retryMessages, selectProject, syncToApifox } from "./apifox/uploader";
-import { setToken } from "./config/secret";
+import { getToken, setToken } from "./config/secret";
 import { getSettings } from "./config/settings";
 import { HelperProperties, loadPropertiesFiles } from "./config/helperProperties";
 import { fileSetFingerprint } from "./config/fileFingerprint";
@@ -13,14 +13,14 @@ import { ApiTreeNode, ApiTreeProvider } from "./providers/ApiTreeProvider";
 import { buildCurlCommand, CURL_BODY_TRUNCATE_BYTES, OperationLike } from "./providers/curlBuilder";
 import { SettingsPanel } from "./views/SettingsPanel";
 import { SyncResultPanel } from "./views/SyncResultPanel";
-import { AnalyzeCache, endpointAt, withPathPrefix } from "./pipeline";
+import { AnalyzeCache, AnalyzeOutput, endpointAt, withPathPrefix } from "./pipeline";
 import { createSingleFlight } from "./core/singleFlight";
+import { createAutoSyncController, AutoSyncOutcome, AutoSyncRunResult } from "./core/autoSync";
+import { hasImportFailures } from "./core/syncService";
 import { loadSpringPathPrefixes, resetSpringPathPrefixCache, SpringPathPrefixes } from "./core/projectScanner";
 import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDependencyJars } from "./java/jarIndex";
 import { createGitEntryProbe, findNestedCheckoutRoot, isInHiddenDirectory, isSkippedCheckout } from "./java/scanScope";
-import { buildSyncPreflightDetail, deletionPreviewSummary, syncTargetLabel } from "./ui/syncPreflight";
-import { computeDeletionPreview, DeletionPreview } from "./openapi/deletionPreview";
-import { resolveDeletionScope } from "./core/deletionScope";
+import { buildSyncPreflightDetail, syncTargetLabel } from "./ui/syncPreflight";
 import { buildSyncReport, projectWebUrl } from "./ui/syncResult";
 
 const cache = new AnalyzeCache();
@@ -327,6 +327,26 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   };
 
+  /**
+   * 后台(保存自动同步)用的 client:令牌/项目缺失时直接返回原因,不弹输入框与项目选择,
+   * 避免保存一次 Java 文件就被打断去配置账号。
+   */
+  const makeQuietClient = async (): Promise<{ client: ApifoxClient } | { skipped: string }> => {
+    const settings = getSettings();
+    const token = await getToken(secrets);
+    if (!token) {
+      return { skipped: "未配置 Apifox 访问令牌,已跳过自动同步" };
+    }
+    if (!settings.projectId) {
+      return { skipped: "未绑定 Apifox 项目,已跳过自动同步" };
+    }
+    return {
+      client: new ApifoxClient(settings.apiBaseUrl, token, undefined, undefined, undefined, {
+        retryCount: settings.retryCount,
+      }),
+    };
+  };
+
   /** 收集要分析的 Java 文件;singleFile 限定为一个文件(token 取消即中断读文件循环) */
   const collectFiles = async (
     singleFile?: vscode.Uri,
@@ -379,9 +399,8 @@ export function activate(context: vscode.ExtensionContext): void {
       rules: await loadHelperProperties(),
       enumFieldDoc: settings.enumFieldDoc,
       securityDocMode: settings.securityDocMode,
-      conditionDocMode: settings.conditionDocMode,
       // 目录命名、依赖 jar 索引与 application 路径前缀无法从 Java 源码派生,纳入结果缓存键,避免设置变化后复用旧结果
-      cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, settings.conditionDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
+      cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
       // 接口路径前缀:按 Controller 源文件所属模块取 application 配置里的 context-path / servlet.path / base-path
       pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
       pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,
@@ -411,8 +430,6 @@ export function activate(context: vscode.ExtensionContext): void {
     scopeLabel: string;
     confirm?: boolean;
     selection?: { visible: number; hidden: number };
-    /** 本次同步是否覆盖整个工作区(只有它为 true 时删除传播才会生效) */
-    workspaceScope?: boolean;
   };
 
   /** 同步一组接口(整包/单文件/单接口共用):先校验账号项目,再解析、确认并上传。 */
@@ -442,37 +459,10 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.window.showWarningMessage(emptyHint);
           return;
         }
-        const settings = getSettings();
-        // 与 CLI 共用同一个守卫:--include/--exclude 类扫描收窄同样会放行删除的范围外接口。
-        const deletionScope = resolveDeletionScope({
-          requested: settings.deleteUnmatchedResources === true,
-          scopeType: options.workspaceScope === true ? "workspace" : "selection",
-          scopeLabel: options.scopeLabel,
-          include: settings.include,
-          exclude: settings.exclude,
-        });
-        const deleting = deletionScope.enabled;
-        // 关掉了删除就必须让人知道,否则「配置开着但没删」会被误读成功能失效。
-        if (deletionScope.notice) {
-          vscode.window.showWarningMessage(`api2apifox:${deletionScope.notice}`);
-        }
-        // 删除传播是破坏性操作:先拉远端快照算出「会删掉什么」,再让用户对着清单确认。
-        // 拉不到远端时直接失败,不能带着「未知删除范围」去执行。
-        let deletions: DeletionPreview | undefined;
-        if (deleting) {
-          try {
-            deletions = await vscode.window.withProgress(
-              { location: vscode.ProgressLocation.Notification, title: "api2apifox: 获取 Apifox 现有接口与数据模型...", cancellable: false },
-              async () => computeDeletionPreview(await client.exportOpenapi(settings.projectId), analyzed.spec)
-            );
-          } catch (err) {
-            vscode.window.showErrorMessage(`无法获取删除预览,已取消同步:${errorMessage(err)}`);
-            return;
-          }
-        }
         if (options.confirm) {
+          const settings = getSettings();
           const picked = await vscode.window.showWarningMessage(
-            deletions?.hasDeletions ? "确认删除并同步到 Apifox？" : "确认批量同步到 Apifox？",
+            "确认批量同步到 Apifox？",
             {
               modal: true,
               detail: buildSyncPreflightDetail({
@@ -485,29 +475,24 @@ export function activate(context: vscode.ExtensionContext): void {
                 schemaConflictBehavior: settings.schemaConflictBehavior,
                 visibleChecked: options.selection?.visible,
                 hiddenChecked: options.selection?.hidden,
-                deletions,
               }),
             },
-            deletions?.hasDeletions ? "删除并同步" : "开始同步"
+            "开始同步"
           );
-          const confirmLabel = deletions?.hasDeletions ? "删除并同步" : "开始同步";
-          if (picked !== confirmLabel) {
+          if (picked !== "开始同步") {
             return;
           }
         }
         try {
-          const outcome = await syncToApifox(client, settings, analyzed, { workspaceScope: options.workspaceScope === true });
+          const settings = getSettings();
+          const outcome = await syncToApifox(client, settings, analyzed);
           // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
           SyncResultPanel.createOrShow(
             buildSyncReport({
               counters: outcome.counters,
               errors: outcome.errors,
               // 重试必须出现在结果面板的「需要关注」里,否则同步变慢看起来毫无原因
-              warnings: [
-                ...analyzed.warnings,
-                ...retryMessages(outcome.retries),
-                ...(deletions?.hasDeletions ? [`删除传播:${deletionPreviewSummary(deletions)}`] : []),
-              ],
+              warnings: [...analyzed.warnings, ...retryMessages(outcome.retries)],
               endpoints: analyzed.endpoints,
               importedEndpoints: outcome.endpoints,
               apiBaseUrl: settings.apiBaseUrl,
@@ -534,8 +519,63 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   };
 
+  type QuietSyncRequest = {
+    scopeLabel: string;
+    prepare: (token?: vscode.CancellationToken) => Promise<AnalyzeOutput | undefined>;
+  };
+
+  /**
+   * 保存自动同步的同步路径(Issue #21):不弹确认框、不打开结果面板、进度只进状态栏。
+   * 与手动同步共用同一个 single-flight,因此不会并发写同一项目。
+   */
+  const quietSync = async (request: QuietSyncRequest): Promise<AutoSyncRunResult> => {
+    // 已有同步(含「同步整个项目」)在跑时直接让位,不排队等待、不弹提示:
+    // retry=true 让调度器把这次保存放回队列,等当前同步结束后补上
+    let result: AutoSyncRunResult = {
+      ok: false,
+      retry: true,
+      message: `${request.scopeLabel}:已有同步在进行,本次自动同步已跳过`,
+    };
+    await syncFlight.run(
+      async () => {
+        const made = await makeQuietClient();
+        if ("skipped" in made) {
+          result = { ok: false, message: made.skipped };
+          return;
+        }
+        const client = made.client;
+        const analyzed = await request.prepare();
+        if (!analyzed) {
+          result = { ok: false, message: `${request.scopeLabel}:解析未完成,已跳过自动同步` };
+          return;
+        }
+        if (!analyzed.endpoints.length) {
+          result = { ok: false, message: `${request.scopeLabel}:未发现可同步的接口` };
+          return;
+        }
+        const settings = getSettings();
+        const outcome = await syncToApifox(client, settings, analyzed, { quiet: true });
+        const detail = [outcome.message, ...analyzed.warnings, ...retryMessages(outcome.retries)].join("\n");
+        const failed = hasImportFailures(outcome);
+        // 摘要去掉 outcome 自带的「同步完成:」前缀,避免状态栏出现「同步完成:同步完成:」
+        const summary = (outcome.message.split("\n")[0] ?? "").trim().replace(/^同步完成[:：]?/, "").trim();
+        result = {
+          ok: true,
+          level: failed ? "warning" : "info",
+          message: `${request.scopeLabel}自动同步${failed ? "有失败项" : "完成"}${summary ? `:${summary}` : ""}`,
+          detail,
+        };
+      },
+      // 后台场景不弹「正在同步中」提示:忙时静默让位,由调用方决定是否补同步
+      () => undefined
+    );
+    return result;
+  };
+
   /* ---------- 侧边栏「接口列表」树 ---------- */
   let saveRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 保存自动同步的状态栏弱提示定时器(提示几秒后恢复项目名) */
+  let autoSyncStatusTimer: ReturnType<typeof setTimeout> | undefined;
   const folderKeyForTree = (ep: { tag: string; controller: string }): string => {
     const settings = getSettings();
     const rootFolder = settings.rootFolderName.trim();
@@ -555,7 +595,6 @@ export function activate(context: vscode.ExtensionContext): void {
     "apifoxHelper.helperProperties.enabled",
     "apifoxHelper.helperProperties.enumFieldDoc",
     "apifoxHelper.securityDocMode",
-    "apifoxHelper.conditionDocMode",
     "apifoxHelper.dependencyRepos",
     "apifoxHelper.dependencyJars",
     "apifoxHelper.openapiInfoVersion",
@@ -608,6 +647,10 @@ export function activate(context: vscode.ExtensionContext): void {
         if (treeAnalysisConfigKeys.some((key) => e.affectsConfiguration(key))) {
           scheduleConfigRefresh();
         }
+        // 关闭自动同步时丢弃尚未执行的待同步,避免改完配置又被旧保存触发一次
+        if (e.affectsConfiguration("apifoxHelper.autoSync") && getSettings().autoSync === "off") {
+          autoSync.cancelPending();
+        }
       }
     }),
     secrets.onDidChange((e) => {
@@ -619,6 +662,8 @@ export function activate(context: vscode.ExtensionContext): void {
     new vscode.Disposable(() => {
       clearTimeout(configRefreshTimer);
       clearTimeout(saveRefreshTimer);
+      clearTimeout(autoSyncStatusTimer);
+      autoSync.dispose();
     })
   );
 
@@ -668,6 +713,95 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  /** 自动同步结果的状态栏弱提示:几秒后自动恢复成项目名,不打断编码 */
+  const showAutoSyncStatus = (outcome: AutoSyncOutcome) => {
+    clearTimeout(autoSyncStatusTimer);
+    const icon = outcome.status === "failed" || outcome.level === "warning" ? "$(warning)" : "$(cloud-upload)";
+    statusBarItem.text = `${icon} api2apifox: ${outcome.message}`;
+    statusBarItem.tooltip = outcome.detail
+      ? `${outcome.message}\n\n${outcome.detail}\n\n点击打开 api2apifox 快捷操作盘`
+      : `${outcome.message}\n\n点击打开 api2apifox 快捷操作盘`;
+    statusBarItem.command = "apifoxHelper.showStatusBarMenu";
+    statusBarItem.show();
+    autoSyncStatusTimer = setTimeout(() => {
+      autoSyncStatusTimer = undefined;
+      updateStatusBar();
+    }, 6000);
+  };
+
+  let lastAutoSyncFailureNotice = 0;
+  /** 自动同步失败/无内容时写进输出面板并给一个不打断的「查看日志」入口 */
+  const reportAutoSyncOutcome = (outcome: AutoSyncOutcome) => {
+    if (outcome.detail) {
+      const channel = getHelperOutputChannel();
+      channel.appendLine(`[${new Date().toLocaleTimeString()}] 保存自动同步(${outcome.scope})${outcome.status === "failed" ? "失败" : ""}:`);
+      for (const line of outcome.detail.split("\n").map((s) => s.trim()).filter(Boolean)) {
+        channel.appendLine(`  ${line}`);
+      }
+    }
+    showAutoSyncStatus(outcome);
+    // 失败可能每次保存都复现(内容指纹未记为已同步),通知节流到每分钟一次,避免刷屏
+    const now = Date.now();
+    if (outcome.status === "failed" && now - lastAutoSyncFailureNotice >= 60_000) {
+      lastAutoSyncFailureNotice = now;
+      void vscode.window
+        .showWarningMessage(`api2apifox: 保存自动同步失败(${outcome.message}),已跳过本次,不影响编码`, "查看日志")
+        .then((action) => {
+          if (action === "查看日志") {
+            getHelperOutputChannel().show(true);
+          }
+        });
+    }
+  };
+
+  const autoSync = createAutoSyncController({
+    getMode: () => getSettings().autoSync,
+    // 任何同步(含 syncWorkspace/勾选/单文件)进行中都抑制自动同步,避免并发写同一项目
+    isBusy: () => syncFlight.isRunning(),
+    isInScope: (fsPath) => isInScanScope(fsPath),
+    runFile: (fsPath) => {
+      const target = vscode.Uri.file(fsPath);
+      return quietSync({
+        scopeLabel: `当前文件 ${path.basename(fsPath)}`,
+        prepare: async (token) => {
+          const allFiles = await collectFiles(undefined, token, target);
+          if (!allFiles) {
+            return undefined;
+          }
+          return cache.analyzeSubset(
+            allFiles,
+            await analyzeOptions(),
+            (ep) => ep.fsPath === target.fsPath || ep.ownerFsPath === target.fsPath,
+            `file:${target.fsPath}`
+          );
+        },
+      });
+    },
+    runChecked: () => {
+      const checked = treeProvider.getCheckedEndpoints();
+      if (!checked.length) {
+        return Promise.resolve({ ok: false, message: "接口列表中没有已勾选的接口,已跳过自动同步" });
+      }
+      const wanted = new Set(checked.map((e) => `${e.method} ${e.path}`));
+      return quietSync({
+        scopeLabel: `已勾选的 ${checked.length} 个接口`,
+        prepare: async (token) => {
+          const allFiles = await collectFiles(undefined, token);
+          if (!allFiles) {
+            return undefined;
+          }
+          return cache.analyzeSubset(
+            allFiles,
+            await analyzeOptions(),
+            (ep) => wanted.has(`${ep.method} ${ep.path}`),
+            `checked:${[...wanted].sort().join("")}`
+          );
+        },
+      });
+    },
+    onOutcome: reportAutoSyncOutcome,
+  });
+
   context.subscriptions.push(
     treeView,
     treeView.onDidExpandElement(recordFolderExpand("expand")),
@@ -697,13 +831,17 @@ export function activate(context: vscode.ExtensionContext): void {
         treeProvider.fireChanged();
       }
     }),
-    // 保存 Java 文件后自动刷新(防抖 800ms;树不可见时延迟到下次可见再刷)
+    // 保存 Java 文件后自动刷新(防抖 800ms;树不可见时延迟到下次可见再刷),
+    // 并按 apifoxHelper.autoSync 配置在同一防抖窗口后自动同步(Issue #21)
     vscode.workspace.onDidSaveTextDocument((doc) => {
       if (doc.languageId === "java") {
         clearTimeout(saveRefreshTimer);
         saveRefreshTimer = setTimeout(() => {
           refreshApiTreeIfVisible();
         }, 800);
+        // 自动同步自带同一防抖窗口,且与树刷新分开计时:改 .apifox-helper.properties
+        // 会重置 saveRefreshTimer,不能让那次重置把自动同步一起吞掉
+        autoSync.notifySave({ fsPath: doc.uri.fsPath, languageId: doc.languageId, content: doc.getText() });
       }
     }),
     vscode.commands.registerCommand("apifoxHelper.refreshApiTree", async () => {
@@ -1106,7 +1244,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await doSync(
         "没有扫描到任何 Java 源文件",
         (token) => analyzeWorkspace(undefined, token),
-        { scopeLabel: "整个工作区", confirm: true, workspaceScope: true }
+        { scopeLabel: "整个工作区", confirm: true }
       );
     })
   );
@@ -1213,14 +1351,8 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!settings.enableCodeLens) {
           return [];
         }
-        const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
-        if (root && isInHiddenDirectory(path.dirname(document.uri.fsPath), root)) {
-          return [];
-        }
-        const rel = document.uri.fsPath.replace(/\\/g, "/");
-        // include/exclude 粗过滤,避免在无关文件上解析
-        const inScope = settings.include.some((g) => matchGlobLoose(g, rel)) && !settings.exclude.some((g) => matchGlobLoose(g, rel));
-        if (!inScope) {
+        // include/exclude 粗过滤,避免在无关文件上解析(与保存自动同步共用同一判定)
+        if (!isInScanScope(document.uri.fsPath)) {
           return [];
         }
         let endpoints;
@@ -1247,20 +1379,39 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-/** 简化版 glob 判断(仅用于 CodeLens 粗过滤,精度不够时宁可多解析) */
+/**
+ * 文件是否在扫描范围内:工作区根下隐藏目录、include/exclude 之外的 Java 文件都不算。
+ * CodeLens 与保存自动同步共用同一口径,避免「CodeLens 出现但自动同步跳过」的不一致。
+ */
+function isInScanScope(fsPath: string): boolean {
+  const settings = getSettings();
+  const root = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(fsPath))?.uri.fsPath;
+  if (root && isInHiddenDirectory(path.dirname(fsPath), root)) {
+    return false;
+  }
+  // include/exclude 是工作区相对 glob:用绝对路径会让工作区自身所在的隐藏目录
+  // (如 `.vscode-test/...`)命中 `**/.*/**`,把整个工作区都判成超范围
+  const rel = (root ? path.relative(root, fsPath) : fsPath).replace(/\\/g, "/");
+  return settings.include.some((g) => matchGlobLoose(g, rel)) && !settings.exclude.some((g) => matchGlobLoose(g, rel));
+}
+
+/** 简化版 glob 判断(仅用于 CodeLens/自动同步粗过滤,精度不够时宁可多解析) */
 function matchGlobLoose(glob: string, relPath: string): boolean {
   return expandBraces(glob).some((g) => {
-    const re = new RegExp(
-      "^" +
-        g
-          .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-          .replace(/\*\*/g, "\u0000")
-          .replace(/\*/g, "[^/]*")
-          .replace(/\u0000/g, ".*")
-          .replace(/\?/g, ".") +
-        "$"
-    );
-    return re.test(relPath);
+    const toRegExp = (pattern: string) =>
+      new RegExp(
+        "^" +
+          pattern
+            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+            .replace(/\*\*/g, "\u0000")
+            .replace(/\*/g, "[^/]*")
+            .replace(/\u0000/g, ".*")
+            .replace(/\?/g, ".") +
+          "$"
+      );
+    // `**/src/...` 也应匹配工作区相对路径 `src/...`(glob 语义里 `**/` 可匹配零级目录),
+    // 否则相对路径永远差一个前导目录,include 判定会全部落空
+    return toRegExp(g).test(relPath) || (g.startsWith("**/") && toRegExp(g.slice(3)).test(relPath));
   });
 }
 
