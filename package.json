@@ -80,6 +80,11 @@
         "command": "apifoxHelper.exportOpenapi",
         "title": "api2apifox: 导出 OpenAPI 预览文件 (Export openapi.gen.json)"
       },
+    {
+      "command": "apifoxHelper.exportCliConfig",
+      "title": "api2apifox: 导出 CLI 配置 / 复制等效命令 (Export .api2apifox.json)",
+      "icon": "$(export)"
+    },
       {
         "command": "apifoxHelper.showLastSyncResult",
         "title": "api2apifox: 查看上次同步结果 (Sync Result)",

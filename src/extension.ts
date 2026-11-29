@@ -4,6 +4,14 @@ import * as vscode from "vscode";
 import { ApifoxClient } from "./apifox/client";
 import { errorMessage, ensureToken, retryMessages, selectProject, syncToApifox } from "./apifox/uploader";
 import { setToken } from "./config/secret";
+import {
+  buildCliConfig,
+  CLI_CONFIG_FILENAME,
+  detectCliConfigDrift,
+  equivalentCliCommand,
+  readCliConfigFile,
+  writeCliConfig,
+} from "./config/cliConfig";
 import { getSettings } from "./config/settings";
 import { HelperProperties, loadPropertiesFiles } from "./config/helperProperties";
 import { fileSetFingerprint } from "./config/fileFingerprint";
@@ -989,6 +997,11 @@ export function activate(context: vscode.ExtensionContext): void {
           action: () => vscode.commands.executeCommand("apifoxHelper.exportOpenapi"),
         },
         {
+          label: "$(export) 导出 CLI 配置",
+          description: "扩展设置映射为 .api2apifox.json,并检测漂移",
+          action: () => vscode.commands.executeCommand("apifoxHelper.exportCliConfig"),
+        },
+        {
           label: "$(gear) 打开设置中心",
           description: "配置访问令牌、团队、目录规则等",
           action: () => vscode.commands.executeCommand("apifoxHelper.openSettingsPanel"),
@@ -1163,6 +1176,90 @@ export function activate(context: vscode.ExtensionContext): void {
       if (action === "打开文件") {
         const doc = await vscode.workspace.openTextDocument(outPath);
         await vscode.window.showTextDocument(doc);
+      }
+    })
+  );
+
+  // 命令:导出 CLI 配置 / 复制等效命令(单向生成,不写入 token)
+  context.subscriptions.push(
+    vscode.commands.registerCommand("apifoxHelper.exportCliConfig", async () => {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (!folder) {
+        vscode.window.showWarningMessage("请先打开一个工作区文件夹");
+        return;
+      }
+      const configPath = path.join(folder.uri.fsPath, CLI_CONFIG_FILENAME);
+      const settings = getSettings();
+      const expected = buildCliConfig(settings, vscode.workspace.name);
+      const status = readCliConfigFile(configPath);
+
+      // 已存在且字段不一致:先展示漂移,由用户显式确认是否一键更新
+      if (status.kind === "ok") {
+        const drift = detectCliConfigDrift(expected, status.config);
+        if (!drift.length) {
+          const action = await vscode.window.showInformationMessage(
+            `${CLI_CONFIG_FILENAME} 已与扩展设置一致,无需更新`,
+            "复制等效命令",
+            "打开文件"
+          );
+          if (action === "复制等效命令") {
+            await vscode.env.clipboard.writeText(equivalentCliCommand());
+            vscode.window.showInformationMessage(`已复制: ${equivalentCliCommand()}`);
+          } else if (action === "打开文件") {
+            const doc = await vscode.workspace.openTextDocument(configPath);
+            await vscode.window.showTextDocument(doc);
+          }
+          return;
+        }
+        const preview = drift
+          .slice(0, 8)
+          .map((item) => `${item.key}: ${JSON.stringify(item.file)} → ${JSON.stringify(item.extension)}`)
+          .join("\n");
+        const picked = await vscode.window.showWarningMessage(
+          `${CLI_CONFIG_FILENAME} 与扩展设置存在 ${drift.length} 处漂移`,
+          {
+            modal: true,
+            detail: `${preview}${drift.length > 8 ? `\n…等 ${drift.length} 处` : ""}\n\n更新将整体覆盖该文件(不写入 token),或仅复制等效 CLI 命令。`,
+          },
+          "更新为扩展设置",
+          "复制等效命令"
+        );
+        if (picked === "复制等效命令") {
+          await vscode.env.clipboard.writeText(equivalentCliCommand());
+          vscode.window.showInformationMessage(`已复制: ${equivalentCliCommand()}`);
+          return;
+        }
+        if (picked !== "更新为扩展设置") {
+          return;
+        }
+      } else if (status.kind === "invalid") {
+        const picked = await vscode.window.showWarningMessage(
+          `${CLI_CONFIG_FILENAME} 不是合法 JSON(${status.message}),是否覆盖为扩展设置?`,
+          { modal: true },
+          "覆盖写入",
+          "复制等效命令"
+        );
+        if (picked === "复制等效命令") {
+          await vscode.env.clipboard.writeText(equivalentCliCommand());
+          vscode.window.showInformationMessage(`已复制: ${equivalentCliCommand()}`);
+          return;
+        }
+        if (picked !== "覆盖写入") {
+          return;
+        }
+      }
+
+      await writeCliConfig(configPath, expected);
+      const action = await vscode.window.showInformationMessage(
+        `已导出扩展设置到 ${CLI_CONFIG_FILENAME}(未写入 token;CLI 令牌请用 API2APIFOX_TOKEN 环境变量)`,
+        "打开文件",
+        "复制等效命令"
+      );
+      if (action === "打开文件") {
+        const doc = await vscode.workspace.openTextDocument(configPath);
+        await vscode.window.showTextDocument(doc);
+      } else if (action === "复制等效命令") {
+        await vscode.env.clipboard.writeText(equivalentCliCommand());
       }
     })
   );

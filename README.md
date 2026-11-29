@@ -93,7 +93,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - 真正同步必须在交互终端确认或显式传 `--yes`；首次导入可能较慢，超时上限默认 300s，可用 `--timeout-ms` 调整。返回 `REQUEST_TIMEOUT` 时请先查询目标项目再重试。
 - 429 限流、502/503/504 网关错误与连接建立阶段的瞬时网络错误会自动重试（默认 2 次，指数退避 1s、3s，`Retry-After` 优先）；`--retry-count`（或配置键 `retryCount`）调整次数，`0` 关闭。`--timeout-ms` 只约束单次尝试，退避等待另计；重试记录在 JSON 信封的 `warnings` 里。
 
-> Skill/CLI 与 VS Code 扩展的配置**相互独立**：Skill/CLI 读取 `.api2apifox.json`、`API2APIFOX_*` 环境变量与命令行参数；扩展只读取 VS Code 设置 `apifoxHelper.*`，令牌保存在 VS Code SecretStorage。两边需分别配置，改一边不会影响另一边。
+> Skill/CLI 与 VS Code 扩展的配置**相互独立**：Skill/CLI 读取 `.api2apifox.json`、`API2APIFOX_*` 环境变量与命令行参数；扩展只读取 VS Code 设置 `apifoxHelper.*`，令牌保存在 VS Code SecretStorage。两边需分别配置，改一边不会影响另一边。扩展命令 `导出 CLI 配置 / 复制等效命令` 可把当前有效设置（用户级 + 工作区级合并后的值）单向导出为 `.api2apifox.json` 并检测漂移，不写入 token，也不会让任一端开始读对方的配置。
 
 完整参数表见 [`skills/api2apifox/references/cli.md`](skills/api2apifox/references/cli.md)；`packages/cli/README.md` 保留为 CLI 内部构建源的参数参考。
 
@@ -209,6 +209,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | `同步光标处接口到 Apifox` | 光标停在接口方法内执行,或点方法上方 CodeLens「▲ 同步此接口」 |
 | `查看上次同步结果` | 重新打开「同步结果」面板(导入计数表 + 接口清单) |
 | `导出 OpenAPI 预览文件` | 生成 `openapi.gen.json` 本地验证 |
+| `导出 CLI 配置 / 复制等效命令` | 把当前有效设置映射为工作区根 `.api2apifox.json`（不写入 token）;目标文件已存在且字段不一致时先列出漂移,确认后一键覆盖更新;也可只复制等效 CLI 命令。两边配置仍相互独立,此为单向导出 |
 | `复制为 cURL` | 接口树右键或命令面板生成可执行 cURL:path 参数填占位值,query 参数按类型给示例值,必填 `@RequestHeader` 生成 `-H` 占位;POST/PUT/PATCH 携带 `-X`、`Content-Type`(复用 `consumes` 口径)与 JSON body 骨架(取前 3 个代表字段,hidden/规则过滤已生效);multipart 走 `-F` 占位,主机由 `apifoxHelper.baseUrl` 配置 |
 
 ## ⚙️ 扩展设置
