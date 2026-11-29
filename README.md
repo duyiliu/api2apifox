@@ -129,7 +129,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - **Spring Cloud OpenFeign**:`@FeignClient` 接口
 - **JAX-RS**:`@Path/@GET/@POST/@QueryParam/@PathParam/@HeaderParam/@DefaultValue/@Consumes/@Produces`
 - **Actuator 自定义端点**:`@Endpoint` + `@ReadOperation/@WriteOperation/@DeleteOperation` + `@Selector`
-- **继承接口**:方法声明在抽象父类/接口上时按具体 Controller 展开(子类覆写优先;覆写未重声明映射时回退父类声明);类级路径前缀取继承链上最近的一处(Spring `findMergedAnnotation` 口径,不叠加)
+- **继承接口**:方法声明在抽象父类/接口上时按具体 Controller 展开(子类覆写优先;覆写未重声明映射时回退父类声明);类级路径前缀取继承链上最近的一处(Spring `findMergedAnnotation` 口径,不叠加);继承时声明的**泛型实参按具体类型实例化**(`BaseController<User>` 里方法签名中的 `T` 输出为 `User`,多级继承与 `List<T>`/`Base<List<User>>` 这类嵌套泛型同样生效)
 
 > 冲突规则:同 method+path 冲突时 Spring MVC Controller 优先于 Feign/JAX-RS 声明;同方法多路径时 operationId 自动加序号。
 
@@ -289,7 +289,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - 类体/接口体内的**嵌套类型按 Java 作用域解析**:支持完整的多层成员路径及泛型包装中的嵌套实参,字段类型里的简单名优先命中本类成员,再由内向外回退到顶层类型。不同类型同名时追加 `_2`、`_3` … 并告警;已完成的非递归同结构模型可复用,递归模型保留独立名称以保证引用准确
 - **隐藏目录与工作区内另一处 git 检出不参与扫描**:工作区根下任一 `.xxx` 目录的内容均跳过,因此 `.kilo/worktrees`、`.claude/worktrees` 和其他 AI 工具的隐藏工作目录不会产生重复接口；嵌套 git 检出同样按 `.git` 标记跳过。要扫描某个工作树,请将该工作树根目录作为独立工作区或多根工作区文件夹打开
 - 查询 Bean 的集合字段以数组形态描述(如 `deptCodes: array`);IDEA 版会写成 `deptCodes[0]`,只体现首个元素,故此处有意不一致
-- 继承接口的**泛型形参不做实例化绑定**:`abstract class Base<T>` 的方法签名里引用 `T` 时按未绑定类型处理(如 `T` 直接落在 `$ref`/类型名上);抽象基类声明为具体类型的场景不受影响
+- 继承接口的**泛型形参按继承时给出的实参实例化**:`BaseController<User>` / `BaseService<Order>` 这类基类里的 `T` 替换为具体类型,支持多级继承逐级传递(`Mid<U> extends Base<U>` 再由 `XController extends Mid<User>`)与嵌套泛型(`Base<List<User>>`)。只在写入 `extends`/`implements` 时能给出实参的场景生效;继承时**未给实参**的形参无法推断(Java 的擦除语义),`T` 按原样保留并在 `warnings` 里点名「泛型形参 T 未绑定」,不静默输出
 - `@ApiResponse` 的 `headers`/`links`、`@Digits`、`@Past/@Future` 等未映射
 
 ## 🛠 开发与发布

@@ -31,6 +31,97 @@ export function simpleName(qualified: string): string {
   return i >= 0 ? qualified.slice(i + 1) : qualified;
 }
 
+/** 泛型形参绑定:形参名 -> 具体类型实参(与 schemaResolver 的 DTO 泛型绑定同口径) */
+export type TypeBindings = Map<string, TypeRef>;
+
+/** 把 TypeRef 还原为源码风格的类型文本(仅用于替换后的重新渲染) */
+export function typeRefText(t: TypeRef): string {
+  const prefix =
+    t.wildcard === "?" ? "?" : t.wildcard === "extends" ? "? extends " : t.wildcard === "super" ? "? super " : "";
+  const base = t.wildcard === "?" ? "" : t.name;
+  const args = t.wildcard === "?" || !t.args.length ? "" : "<" + t.args.map(typeRefText).join(", ") + ">";
+  return `${prefix}${base}${args}${"[]".repeat(t.dims)}`;
+}
+
+/**
+ * 类型文本里的泛型形参替换:把引用到绑定表的形参名就地换成实参。
+ *
+ * 只替换「单独的形参名」——限定名(`a.T.B`)、带泛型实参的同名类型(`T<X>`)、
+ * 注解名(`@T`)与 wildcard 关键字都不替换;数组维度、通配符、类型注解等其余文本逐字保留,
+ * 因此 `T[]` 且 `T = List<User>` 得到 `List<User>[]`,`List<@Valid T>` 得到 `List<@Valid User>`。
+ *
+ * `typeParams` 给出声明类型的形参名后,返回值额外报告「被引用但实例化不了」的形参
+ * (继承时未给实参,或实参本身仍是形参),供调用方告警。
+ */
+export function substituteTypeText(
+  text: string,
+  bindings: TypeBindings | undefined,
+  typeParams?: Iterable<string>
+): TypeSubstitution {
+  const params = new Set(typeParams ?? []);
+  const referenced = new Set<string>();
+  const unbound: string[] = [];
+  const note = (name: string) => {
+    if (!params.has(name) || referenced.has(name)) {
+      return;
+    }
+    referenced.add(name);
+    if (!resolveTypeBinding(name, bindings)) {
+      unbound.push(name);
+    }
+  };
+  let changed = false;
+  const out = text.replace(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g, (token, offset: number, whole: string) => {
+    const before = whole.slice(0, offset).replace(/\s+$/, "");
+    const after = whole.slice(offset + token.length);
+    // 限定名 / 注解名 / 带泛型实参的同名类型都不是形参引用
+    if (before.endsWith("@")) {
+      return token;
+    }
+    if (token.includes(".") || /^\s*</.test(after)) {
+      return token;
+    }
+    note(token);
+    const resolved = bindings?.size ? resolveTypeBinding(token, bindings) : undefined;
+    if (resolved === undefined) {
+      return token;
+    }
+    changed = true;
+    return typeRefText(resolved);
+  });
+  return { text: changed ? out : text, unbound };
+}
+
+/**
+ * 沿绑定链求形参的最终实参(`T -> U -> User` 返回 `User`)。
+ * 未绑定、自引用(`T -> T`)或链最终仍停在形参上时返回 undefined(未实例化)。
+ */
+export function resolveTypeBinding(
+  name: string,
+  bindings: TypeBindings | undefined,
+  seen: Set<string> = new Set()
+): TypeRef | undefined {
+  if (!bindings) {
+    return undefined;
+  }
+  const bound = bindings.get(name);
+  if (!bound || seen.has(name)) {
+    return undefined;
+  }
+  // 绑定值本身指向另一个形参时继续沿链解析
+  if (!bound.args.length && bound.dims === 0 && !bound.wildcard && !bound.name.includes(".") && bindings.has(bound.name)) {
+    return resolveTypeBinding(bound.name, bindings, new Set(seen).add(name));
+  }
+  return bound;
+}
+
+export interface TypeSubstitution {
+  /** 替换后的类型文本;无可替换形参时与原文本逐字相同 */
+  text: string;
+  /** 被引用但无法实例化的形参名(继承时未给实参) */
+  unbound: string[];
+}
+
 class TypeParser {
   private pos = 0;
   constructor(private readonly text: string) {}
