@@ -28,6 +28,9 @@ export interface ImportOptions {
  * 官方 import-openapi 目前只回传 counters/errors，不返回接口 ID 与 Mock 地址；
  * 这里按宽松口径解析，Apifox 一旦补上该字段即可直接产出接口级链接。
  */
+/** Apifox 逐接口导入条目可携带的同步结果(官方当前不回传,解析层只做宽松透传) */
+export type ImportEndpointStatus = "created" | "updated" | "failed";
+
 export interface ImportEndpointResult {
   /** Apifox 接口 ID（用于拼接口文档页链接） */
   id?: number;
@@ -38,6 +41,10 @@ export interface ImportEndpointResult {
   url?: string;
   /** Apifox 直接给出的 Mock 地址 */
   mockUrl?: string;
+  /** Apifox 声明的同步结果;不带该字段或取值不识别时由调用方按 counters 推断 */
+  status?: ImportEndpointStatus;
+  /** 失败原因文案;仅在 status="failed" 时有意义 */
+  error?: string;
 }
 
 export interface ImportResult {
@@ -565,10 +572,32 @@ export function extractImportEndpoints(body: unknown): ImportEndpointResult[] {
     const operationId = readString(raw.operationId) ?? readString(raw.operationID);
     const url = readString(raw.url) ?? readString(raw.apifoxUrl);
     const mockUrl = readString(raw.mockUrl) ?? readString(raw.mockURL);
+    const status = readImportStatus(raw.status) ?? readImportStatus(raw.result);
+    const error = readString(raw.error) ?? readString(raw.message) ?? readString(raw.errorMessage);
     if (id === undefined && !method && !path && !operationId && !url) continue;
-    items.push({ id, method, path, operationId, url, mockUrl });
+    items.push({ id, method, path, operationId, url, mockUrl, ...(status ? { status } : {}), ...(error ? { error } : {}) });
   }
   return items;
+}
+
+/** Apifox 逐条结果取值归一:宽松接收常见写法,不识别的一律不传 */
+function readImportStatus(value: unknown): ImportEndpointStatus | undefined {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  switch (text) {
+    case "created":
+    case "creatednew":
+    case "new":
+      return "created";
+    case "updated":
+    case "modified":
+      return "updated";
+    case "failed":
+    case "failure":
+    case "error":
+      return "failed";
+    default:
+      return undefined;
+  }
 }
 
 /* ---------------- 同步报告用的逐接口可寻址索引 ---------------- */
@@ -586,6 +615,23 @@ export interface SyncEndpointLink {
   degraded?: boolean;
   apifoxEndpointId?: number;
   mockUrl?: string;
+  /** 本次同步的接口级结果；无法归因时不出现（见 EndpointLinks.statuses 归因说明） */
+  status?: "created" | "updated" | "failed";
+  /** 失败原因文案；Apifox 不指明失败接口时退化为导入错误列表 */
+  statusReason?: string;
+}
+
+/** 逐接口结果的归因口径:声明本地清单上的接口状态是从哪里来的 */
+export interface EndpointStatuses {
+  /**
+   * apifox:全部行由 Apifox 逐条返回;
+   * partial:部分行由 Apifox 逐条返回,其余未归因;
+   * inferred:全部由本地推断(远端条目不点名接口时按计数:failed>0 失败、created>0 新建、否则更新);
+   * none:无任何接口级依据(dry-run、无端点或 counters 无法推断)。
+   */
+  source: "apifox" | "partial" | "inferred" | "none";
+  /** 推断模式的归因说明,让消费方能声明「这是按合计数推的,不是逐条结果」 */
+  reason?: string;
 }
 
 export interface EndpointLinks {
@@ -593,6 +639,8 @@ export interface EndpointLinks {
   mode: "per-endpoint" | "partial" | "project";
   reason?: string;
   links: SyncEndpointLink[];
+  /** 逐接口同步结果的归因口径;调用方未提供归因依据时不出现 */
+  statuses?: EndpointStatuses;
 }
 
 /** 降级原因文案（JSON 信封、报告页共用），按每行实际结果归因 */
@@ -604,6 +652,10 @@ export const ENDPOINT_LINK_PRIVATE_DEPLOY_REASON =
 export const ENDPOINT_LINK_AMBIGUOUS_REASON =
   "Apifox 回传的接口路由映射存在重复或歧义，已跳过这些接口的接口级文档链接";
 export const ENDPOINT_LINK_DRY_RUN_REASON = "dry-run 预检未写入 Apifox，不生成接口链接";
+
+/** 逐接口结果归因说明:接口级成败是按导入计数推断的,不是 Apifox 逐条回传 */
+export const ENDPOINT_STATUS_INFERRED_REASON =
+  "接口级结果按导入计数推断（Apifox 未逐条返回接口状态）：失败计数>0 时全部记为失败，否则按新增/更新计数归因";
 
 /** 公网 Apifox 项目页地址；私有化部署与非法地址返回 undefined。 */
 export function projectWebUrl(apiBaseUrl: string, projectId: number): string | undefined {
@@ -628,7 +680,7 @@ function routeKey(method: string, path: string): string {
  * 接口 → 导入条目。路由是唯一可信主键，命中多条按歧义处理；operationId 只在条目
  * 自身无路由信息、且本次唯一时兜底，避免同名 operationId 把链接串到别的接口。
  */
-function matchImported(
+function matchImportedEndpoint(
   endpoint: EndpointInfo,
   imported: ImportEndpointResult[],
   duplicateOperationIds: Set<string>
@@ -641,37 +693,50 @@ function matchImported(
   return byOperationId.length > 1 ? "ambiguous" : byOperationId[0];
 }
 
+/** 与 buildEndpointLinks / endpointStatuses 共用的 operationId 重复统计 */
+function duplicateOperationIdSet(endpoints: EndpointInfo[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const endpoint of endpoints) {
+    counts.set(endpoint.operationId, (counts.get(endpoint.operationId) ?? 0) + 1);
+  }
+  return new Set([...counts].filter(([, n]) => n > 1).map(([id]) => id));
+}
+
 export interface BuildEndpointLinksInput {
   endpoints: EndpointInfo[];
   /** Apifox 导入响应回传的逐接口映射（当前官方接口不返回，为空即降级） */
   imported?: ImportEndpointResult[];
   apiBaseUrl: string;
   projectId: number;
+  /** 导入计数;提供后按「远端逐条 → 计数推断」给每行接口归因同步结果 */
+  counters?: Record<string, number>;
+  /** Apifox 返回的导入错误;远端不点名失败接口时退化为每行的归因文案 */
+  errors?: { message?: string; code?: string }[];
 }
 
 /**
  * 接口清单 → 可寻址索引：直传地址优先、其次按接口 ID 推导；其余行退回项目页并标
  * degraded。mode/reason 按“真正拿到地址的行”统计，缺项目页、歧义、私有化分别归因。
+ * 逐接口结果同理:远端逐条状态优先,没有逐条依据时按接口计数整体推断并标注来源。
  */
 export function buildEndpointLinks(input: BuildEndpointLinksInput): EndpointLinks {
   const baseUrl = (input.apiBaseUrl ?? "").trim();
   const projectUrl = projectWebUrl(baseUrl, input.projectId);
   const imported = input.imported ?? [];
+  const statusAttribution = input.counters === undefined ? undefined : endpointStatuses(input, imported);
 
-  const counts = new Map<string, number>();
-  for (const endpoint of input.endpoints) {
-    counts.set(endpoint.operationId, (counts.get(endpoint.operationId) ?? 0) + 1);
-  }
-  const duplicateOperationIds = new Set([...counts].filter(([, n]) => n > 1).map(([id]) => id));
+  const duplicateOperationIds = duplicateOperationIdSet(input.endpoints);
 
   const causes: string[] = [];
   let resolved = 0;
-  const links: SyncEndpointLink[] = input.endpoints.map((endpoint) => {
-    const match = imported.length ? matchImported(endpoint, imported, duplicateOperationIds) : undefined;
+  const attributions = statusAttribution?.rows ?? [];
+  const links: SyncEndpointLink[] = input.endpoints.map((endpoint, index) => {
+    const match = imported.length ? matchImportedEndpoint(endpoint, imported, duplicateOperationIds) : undefined;
     const entry = match === "ambiguous" ? undefined : match;
     const endpointId = entry?.id && entry.id > 0 ? entry.id : undefined;
     const url = entry?.url ?? (endpointId && projectUrl ? `${projectUrl}/apis/api-${endpointId}` : undefined);
     if (url) resolved++;
+    const attribution = attributions[index];
     const link: SyncEndpointLink = {
       name: endpoint.summary?.trim() || endpoint.operationId,
       method: endpoint.method,
@@ -679,6 +744,8 @@ export function buildEndpointLinks(input: BuildEndpointLinksInput): EndpointLink
       ...(url ? { apifoxUrl: url } : projectUrl ? { apifoxUrl: projectUrl, degraded: true } : {}),
       ...(endpointId ? { apifoxEndpointId: endpointId } : {}),
       ...(entry?.mockUrl ? { mockUrl: entry.mockUrl } : {}),
+      ...(attribution?.status ? { status: attribution.status } : {}),
+      ...(attribution?.reason ? { statusReason: attribution.reason } : {}),
     };
     // 每行只归一个主因:歧义 / 有 ID 但缺公网域名 / 已退回项目页 / 无项目页可用
     const cause = url
@@ -697,9 +764,85 @@ export function buildEndpointLinks(input: BuildEndpointLinksInput): EndpointLink
   if (!links.length) {
     return { mode: "project", links };
   }
-  return resolved === links.length
-    ? { mode: "per-endpoint", links }
-    : { mode: resolved ? "partial" : "project", reason: causes.join("；"), links };
+  const result: EndpointLinks =
+    resolved === links.length
+      ? { mode: "per-endpoint", links }
+      : { mode: resolved ? "partial" : "project", reason: causes.join("；"), links };
+  if (statusAttribution) {
+    result.statuses = statusAttribution.summary;
+  }
+  return result;
+}
+
+interface StatusAttribution {
+  status: "created" | "updated" | "failed";
+  reason?: string;
+  endpoint: EndpointInfo;
+  /** 该行的状态是否由 Apifox 逐条返回（否则是本地推断或未归因） */
+  apifox: boolean;
+}
+
+/**
+ * 逐接口结果归因:三层口径,逐条远端 > 计数推断 > 未知。
+ * 远端逐条带 status 时直接用(并保留 error 文案);远端给了条目但没给状态的行不推断。
+ * 没有远端条目时按接口计数整体推断——endpointFailed>0 说明有失败接口但 Apifox 不点名,
+ * 只能全部记为失败并附上错误列表;无失败时按 created/updated 计数归因;
+ * 接口全部被忽略或计数全缺时无法归因,按「无依据」处理,不算 inferred。
+ */
+function endpointStatuses(
+  input: BuildEndpointLinksInput,
+  imported: ImportEndpointResult[]
+): { rows: StatusAttribution[]; summary: EndpointStatuses } {
+  const counters = input.counters ?? {};
+  const counter = (key: string) => {
+    const value = counters[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  const failedCount = counter("endpointFailed");
+  const createdCount = counter("endpointCreated");
+  const updatedCount = counter("endpointUpdated");
+  const ignoredCount = counter("endpointIgnored");
+  const errorText = (input.errors ?? [])
+    .map((item) => item.message || item.code || "")
+    .filter(Boolean)
+    .join("；");
+
+  const duplicateOperationIds = duplicateOperationIdSet(input.endpoints);
+
+  const rows: StatusAttribution[] = input.endpoints.map((endpoint) => {
+    const match = imported.length ? matchImportedEndpoint(endpoint, imported, duplicateOperationIds) : undefined;
+    const entry = match === "ambiguous" ? undefined : match;
+    if (entry?.status) {
+      return { endpoint, status: entry.status, reason: entry.status === "failed" ? entry.error : undefined, apifox: true };
+    }
+    // 远端给了条目但没给状态:不推断(该行归属"远端逐条"口径的未归因部分)
+    if (imported.length) {
+      return { endpoint, status: undefined as never, reason: undefined, apifox: false };
+    }
+    if (failedCount > 0) {
+      return { endpoint, status: "failed", reason: errorText || "Apifox 报告了失败接口但未指明是哪条", apifox: false };
+    }
+    if (createdCount > 0) {
+      return { endpoint, status: "created", apifox: false };
+    }
+    // 接口全部被忽略(KEEP_EXISTING 之类)时不算「更新」:本次没有写入动作
+    if (updatedCount > 0 && ignoredCount < input.endpoints.length) {
+      return { endpoint, status: "updated", apifox: false };
+    }
+    return { endpoint, status: undefined as never, reason: undefined, apifox: false };
+  });
+
+  const attributed = rows.filter((row) => row.status).length;
+  const apifoxRows = rows.filter((row) => row.apifox).length;
+  const summary: EndpointStatuses =
+    imported.length && apifoxRows === input.endpoints.length && input.endpoints.length > 0
+      ? { source: "apifox" }
+      : imported.length && apifoxRows > 0
+        ? { source: "partial", reason: "Apifox 只为部分接口返回了逐条状态，其余接口无法归因" }
+        : !imported.length && attributed > 0
+          ? { source: "inferred", reason: ENDPOINT_STATUS_INFERRED_REASON }
+          : { source: "none" };
+  return { rows, summary };
 }
 
 /** 错误链上的单个节点:文本描述、错误名、错误码,以及命中本机地址时的端点(用于识别代理) */

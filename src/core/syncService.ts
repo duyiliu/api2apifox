@@ -2,6 +2,7 @@ import {
   ApifoxClient,
   buildEndpointLinks,
   ENDPOINT_LINK_DRY_RUN_REASON,
+  EndpointStatuses,
   ImportResult,
   RetryEvent,
   SyncEndpointLink,
@@ -15,6 +16,8 @@ export interface EndpointLinks {
   /** per-endpoint 全可定位 / partial 部分可定位 / project 至多项目页 */
   mode: "per-endpoint" | "partial" | "project";
   reason?: string;
+  /** 逐接口同步结果的归因口径（同步命令提供;见 buildEndpointLinks 的同名说明） */
+  statuses?: EndpointStatuses;
 }
 
 /** syncProject 的结果：在通用 SyncResult 之上附带 Issue #40 要求的逐接口字段 */
@@ -106,7 +109,7 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
     ...base,
     counters: imported.counters,
     errors: imported.errors,
-    ...endpointIndex(config, analyzed, imported.endpoints ?? [], base.dryRun),
+    ...endpointIndex(config, analyzed, imported.endpoints ?? [], base.dryRun, imported),
     ...(client.retryEvents.length ? { retries: client.retryEvents } : {}),
     ...(deletions ? { deletions } : {}),
     ...(deletion.notice ? { notices: [deletion.notice] } : {}),
@@ -151,7 +154,8 @@ function endpointIndex(
   config: ResolvedConfig,
   analyzed: ProjectAnalysisResult,
   imported: Parameters<typeof buildEndpointLinks>[0]["imported"],
-  dryRun: boolean
+  dryRun: boolean,
+  result?: ImportResult
 ): Pick<SyncProjectResult, "endpoints" | "endpointLinks"> {
   if (dryRun) {
     return {
@@ -160,7 +164,7 @@ function endpointIndex(
         method: endpoint.method,
         path: endpoint.path,
       })),
-      endpointLinks: { mode: "project", reason: ENDPOINT_LINK_DRY_RUN_REASON },
+      endpointLinks: { mode: "project", reason: ENDPOINT_LINK_DRY_RUN_REASON, statuses: { source: "none" } },
     };
   }
   const links = buildEndpointLinks({
@@ -168,9 +172,10 @@ function endpointIndex(
     imported,
     apiBaseUrl: config.apiBaseUrl,
     projectId: config.projectId,
+    ...(result ? { counters: result.counters, errors: result.errors } : {}),
   });
-  const { mode, reason } = links;
-  return { endpoints: links.links, endpointLinks: reason ? { mode, reason } : { mode } };
+  const { mode, reason, statuses } = links;
+  return { endpoints: links.links, endpointLinks: { mode, ...(reason ? { reason } : {}), ...(statuses ? { statuses } : {}) } };
 }
 
 export function hasImportFailures(result: SyncResult): boolean {

@@ -112,3 +112,85 @@ test("时间文本与目标标签为固定格式", () => {
   assert.equal(syncTargetLabel("", "", 7), "项目 7（ID: 7）");
   assert.equal(syncTargetLabel("团队", "项目", 7), "团队 / 项目（ID: 7）");
 });
+
+test("逐接口结果：远端逐条状态透传到行，来源标注 apifox", () => {
+  const report = buildSyncReport({
+    ...baseInput,
+    counters: { endpointCreated: 1, endpointFailed: 1 },
+    errors: [{ message: "接口 /api/patients 导入失败" }],
+    warnings: [],
+    apiBaseUrl: "https://api.apifox.com",
+    importedEndpoints: [
+      { id: 11, method: "GET", path: "/api/patients", status: "created" },
+      { id: 12, method: "POST", path: "/api/patients", status: "failed", error: "路径冲突" },
+    ],
+  });
+
+  assert.deepEqual(report.endpointLinks.statuses, { source: "apifox" });
+  assert.equal(report.endpoints[0].status, "created");
+  assert.equal(report.endpoints[0].statusReason, undefined);
+  assert.equal(report.endpoints[1].status, "failed");
+  assert.equal(report.endpoints[1].statusReason, "路径冲突");
+});
+
+test("逐接口结果：远端不点名时按计数推断，来源标注 inferred 并给出说明", () => {
+  const report = buildSyncReport({
+    ...baseInput,
+    counters: { endpointCreated: 2 },
+    errors: [],
+    warnings: [],
+  });
+
+  assert.equal(report.endpointLinks.statuses?.source, "inferred");
+  assert.match(report.endpointLinks.statuses?.reason ?? "", /推断/);
+  assert.deepEqual(
+    report.endpoints.map((row) => row.status),
+    ["created", "created"]
+  );
+
+  const failed = buildSyncReport({
+    ...baseInput,
+    counters: { endpointCreated: 1, endpointFailed: 1 },
+    errors: [{ message: "路径冲突:/api/patients" }],
+    warnings: [],
+  });
+  // 有失败计数但 Apifox 不点名是哪条:全部记为失败并附上错误列表,不猜归属
+  assert.deepEqual(
+    failed.endpoints.map((row) => row.status),
+    ["failed", "failed"]
+  );
+  assert.equal(failed.endpoints[0].statusReason, "路径冲突:/api/patients");
+
+  const ignored = buildSyncReport({
+    ...baseInput,
+    counters: { endpointIgnored: 2 },
+    errors: [],
+    warnings: [],
+  });
+  // 全忽略不算「更新」:本次没有写入动作,无法归因
+  assert.equal(ignored.endpointLinks.statuses?.source, "none");
+  assert.equal(ignored.endpoints[0].status, undefined);
+});
+
+test("逐接口结果：resolvedLinks 传入时沿用其行级状态与归因", () => {
+  const report = buildSyncReport({
+    ...baseInput,
+    counters: { endpointUpdated: 2 },
+    errors: [],
+    warnings: [],
+    resolvedLinks: {
+      mode: "per-endpoint",
+      statuses: { source: "inferred", reason: "按计数推断" },
+      links: [
+        { name: "分页查询患者", method: "GET", path: "/api/patients", status: "updated" },
+        { name: "savePatient", method: "POST", path: "/api/patients", status: "updated" },
+      ],
+    },
+  });
+
+  assert.equal(report.endpointLinks.statuses?.source, "inferred");
+  assert.deepEqual(
+    report.endpoints.map((row) => row.status),
+    ["updated", "updated"]
+  );
+});

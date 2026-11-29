@@ -1272,3 +1272,204 @@ test("client:buildEndpointLinks 空接口清单给空索引", () => {
     { mode: "project", links: [] }
   );
 });
+
+/* ---------------- 逐接口同步结果(Issue #56) ---------------- */
+
+test("G1-2a sync JSON 信封：Apifox 不逐条回传时按计数推断状态并标注来源", async () => {
+  const mock = await startMock({
+    respond: (_req, res) =>
+      writeJson(res, 200, { code: 0, data: { counters: { endpointCreated: 25 }, errors: [] } }),
+  });
+  try {
+    const result = await runAsync(syncArgs(), {
+      API2APIFOX_API_BASE_URL: mock.url,
+      API2APIFOX_TOKEN: "mock-token",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const payload = jsonOf(result);
+    assert.equal(payload.result.endpointLinks.statuses.source, "inferred");
+    assert.match(payload.result.endpointLinks.statuses.reason, /推断/);
+    for (const endpoint of payload.result.endpoints) {
+      assert.equal(endpoint.status, "created", JSON.stringify(endpoint));
+    }
+  } finally {
+    await mock.close();
+  }
+});
+
+test("G1-2b sync JSON 信封：远端逐条状态优先，失败行带 error 文案", async () => {
+  const mock = await startMock({
+    respond: (_req, res) =>
+      writeJson(res, 200, {
+        code: 0,
+        data: {
+          counters: { endpointCreated: 1, endpointFailed: 1 },
+          errors: [{ message: "路径冲突" }],
+          endpoints: [
+            { method: "GET", path: "/api/v1/users", status: "created" },
+            { method: "GET", path: "/api/v1/users/{id}", status: "failed", error: "路径冲突:/api/v1/users/{id}" },
+          ],
+        },
+      }),
+  });
+  try {
+    const result = await runAsync(syncArgs(), {
+      API2APIFOX_API_BASE_URL: mock.url,
+      API2APIFOX_TOKEN: "mock-token",
+    });
+    assert.equal(result.status, 6, result.stderr);
+    const payload = jsonOf(result);
+    const details = payload.error.details;
+    assert.equal(details.endpointLinks.statuses.source, "partial");
+    const created = details.endpoints.find((item) => item.method === "GET" && item.path === "/api/v1/users");
+    const failed = details.endpoints.find((item) => item.path === "/api/v1/users/{id}");
+    assert.equal(created.status, "created");
+    assert.equal(created.statusReason, undefined);
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.statusReason, "路径冲突:/api/v1/users/{id}");
+    // 远端只覆盖了 2/25 个接口,其余行不得凭空归因
+    const others = details.endpoints.filter((item) => item.status === undefined);
+    assert.ok(others.length > 0, "未覆盖的接口必须保持无状态");
+  } finally {
+    await mock.close();
+  }
+});
+
+test("G1-2c sync --dry-run JSON 信封：不推断状态,来源 none", async () => {
+  const result = await runAsync(["sync", "--project", SAMPLE, "--project-id", "4242", "--dry-run", "--format", "json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = jsonOf(result);
+  assert.equal(payload.result.endpointLinks.statuses.source, "none");
+  for (const endpoint of payload.result.endpoints) {
+    assert.equal(endpoint.status, undefined, "dry-run 不得推断同步结果");
+  }
+});
+
+test("client:buildEndpointLinks 逐接口结果三层归因(远端 > 计数推断 > 未知)", () => {
+  const { buildEndpointLinks, ENDPOINT_STATUS_INFERRED_REASON } = clientApi();
+  const endpoints = [
+    endpointStub({ method: "GET", path: "/api/a", operationId: "A_a" }),
+    endpointStub({ method: "POST", path: "/api/b", operationId: "B_b" }),
+  ];
+
+  // 远端逐条:全量覆盖时 source=apifox,失败行带 error
+  const fromApifox = buildEndpointLinks({
+    endpoints,
+    imported: [
+      { method: "GET", path: "/api/a", status: "created" },
+      { method: "POST", path: "/api/b", status: "failed", error: "bad spec" },
+    ],
+    apiBaseUrl: "https://api.apifox.com",
+    projectId: 1,
+    counters: { endpointCreated: 1, endpointFailed: 1 },
+    errors: [{ message: "bad spec" }],
+  });
+  assert.deepEqual(fromApifox.statuses, { source: "apifox" });
+  assert.deepEqual(
+    fromApifox.links.map((l) => [l.status, l.statusReason]),
+    [
+      ["created", undefined],
+      ["failed", "bad spec"],
+    ]
+  );
+
+  // 计数推断:远端无条目时按 counters 归因,来源标注 inferred
+  const inferred = buildEndpointLinks({
+    endpoints,
+    apiBaseUrl: "https://api.apifox.com",
+    projectId: 1,
+    counters: { endpointFailed: 1 },
+    errors: [{ message: "路径冲突:/api/b" }],
+  });
+  assert.deepEqual(inferred.statuses, { source: "inferred", reason: ENDPOINT_STATUS_INFERRED_REASON });
+  assert.deepEqual(
+    inferred.links.map((l) => [l.status, l.statusReason]),
+    [
+      ["failed", "路径冲突:/api/b"],
+      ["failed", "路径冲突:/api/b"],
+    ]
+  );
+
+  // 未知:远端有条目但没给状态,该行不推断;0 行归因即 none
+  const noStatus = buildEndpointLinks({
+    endpoints,
+    imported: [{ id: 5, method: "GET", path: "/api/a" }],
+    apiBaseUrl: "https://api.apifox.com",
+    projectId: 1,
+    counters: { endpointCreated: 1 },
+    errors: [],
+  });
+  assert.equal(noStatus.statuses.source, "none");
+  assert.equal(noStatus.links[0].status, undefined);
+  assert.equal(noStatus.links[1].status, undefined);
+
+  // 无依据:不传 counters 时不出 statuses 键
+  const none = buildEndpointLinks({
+    endpoints,
+    apiBaseUrl: "https://api.apifox.com",
+    projectId: 1,
+  });
+  assert.equal(none.statuses, undefined);
+  assert.equal(none.links[0].status, undefined);
+});
+
+test("报告页:同步结果列渲染、失败行高亮、状态筛选与复制带状态", async () => {
+  const { buildCliSyncReport, renderReportHtml } = require("../dist/cli.js");
+  const analyzed = {
+    endpoints: [
+      { method: "GET", path: "/api/a", operationId: "a", summary: "甲", tag: "Demo", parameters: [], fsPath: "D:/d/A.java", controller: "A", flavor: "spring-mvc" },
+      { method: "POST", path: "/api/b", operationId: "b", summary: "乙", tag: "Demo", parameters: [], fsPath: "D:/d/A.java", controller: "A", flavor: "spring-mvc" },
+    ],
+    warnings: [],
+  };
+  const resolved = {
+    config: { projectRoot: "D:/d", folderNameSource: "controller", rootFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING" },
+  };
+  const report = buildCliSyncReport({
+    synced: {
+      dryRun: false,
+      target: { projectId: 4242, apiBaseUrl: "https://api.apifox.com" },
+      scope: { type: "workspace", endpointCount: 2 },
+      counters: { endpointCreated: 1, endpointFailed: 1 },
+      errors: [{ message: "路径冲突:/api/b" }],
+      endpoints: [
+        { name: "甲", method: "GET", path: "/api/a", status: "created" },
+        { name: "乙", method: "POST", path: "/api/b", status: "failed", statusReason: "路径冲突:/api/b" },
+      ],
+      endpointLinks: { mode: "project", statuses: { source: "inferred", reason: "按计数推断" } },
+    },
+    analyzed,
+    resolved,
+  });
+  const html = renderReportHtml(report);
+  // 列头、筛选控件与失败计数进入页面
+  assert.ok(html.includes("同步结果"), "表头必须包含同步结果列");
+  assert.ok(html.includes('id="statusFilter"'), "必须有状态筛选控件");
+  assert.ok(html.includes('id="failedNote"'), "必须有失败计数容器");
+  assert.ok(html.includes('"status":"failed"'), "行级状态必须进入数据载荷");
+  assert.ok(html.includes('"statusReason":"路径冲突:/api/b"'), "失败原因必须进入数据载荷");
+  assert.ok(html.includes('"source":"inferred"'), "归因来源必须进入数据载荷");
+
+  // 页面脚本:失败行高亮 + 状态徽标 + 归因注记 + 复制带状态列
+  const page = runReportScript(html);
+  const table = page.ids("endpointTable").textOf();
+  assert.match(table, /新建/);
+  assert.match(table, /失败/);
+  assert.match(table, /路径冲突:\/api\/b/, "失败行的原因必须可见");
+  assert.equal(page.ids("failedNote").textContent, "失败 1 个接口");
+  assert.equal(page.ids("endpointStatusNote").textContent, "按计数推断");
+
+  // 失败行加高亮类(脚本给 tr 赋 className)
+  const tbody = page.ids("endpointTable").querySelector("tbody");
+  const failedRow = tbody.children.find((tr) => tr.className === "row-failed");
+  assert.ok(failedRow, "失败行必须带 row-failed 高亮类");
+
+  page.ids("btnCopyEndpoints").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(page.copied[0], /同步结果/, "TSV 表头必须带同步结果列");
+  assert.match(page.copied[0], /失败（路径冲突:\/api\/b）/, "失败行复制必须带原因");
+
+  page.ids("btnCopyMarkdown").listeners.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(page.copied[1], /\| 同步结果 \|/, "Markdown 表头必须带同步结果列");
+});

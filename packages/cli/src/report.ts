@@ -50,6 +50,7 @@ export function buildCliSyncReport(input: {
     resolvedLinks: {
       mode: synced.endpointLinks?.mode ?? "project",
       ...(synced.endpointLinks?.reason ? { reason: synced.endpointLinks.reason } : {}),
+      ...(synced.endpointLinks?.statuses ? { statuses: synced.endpointLinks.statuses } : {}),
       links: synced.endpoints ?? [],
     },
     apiBaseUrl: synced.target.apiBaseUrl,
@@ -133,6 +134,7 @@ export function renderReportHtml(report: SyncReport): string {
   th .arrow { margin-left: 4px; font-size: 10px; }
   tbody tr:hover { background: var(--hover); }
   tbody tr:last-child td { border-bottom: none; }
+  tbody tr.row-failed { background: rgba(207, 34, 46, 0.07); }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .cell-path { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-all; }
   .muted { color: var(--muted); }
@@ -141,6 +143,14 @@ export function renderReportHtml(report: SyncReport): string {
   .badge.info { background: rgba(9, 105, 218, 0.12); color: var(--info); }
   .badge.muted-badge { background: var(--hover); color: var(--muted); }
   .badge.error { background: rgba(207, 34, 46, 0.12); color: var(--error); }
+  .status-badge { display: inline-block; border-radius: 4px; padding: 0 8px; font-size: 12px; }
+  .status-created { background: rgba(26, 127, 55, 0.14); color: var(--ok); }
+  .status-updated { background: rgba(9, 105, 218, 0.12); color: var(--info); }
+  .status-failed { background: rgba(207, 34, 46, 0.12); color: var(--error); }
+  .status-unknown { color: var(--muted); }
+  .failed-note { color: var(--error); font-size: 12.5px; margin-top: 8px; }
+  .status-note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; font-size: 12.5px; font-family: inherit; }
   .method { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; font-weight: 600; }
   .method-get { color: var(--m-get); } .method-post { color: var(--m-post); } .method-put { color: var(--m-put); }
   .method-delete { color: var(--m-delete); } .method-patch { color: var(--m-patch); }
@@ -195,6 +205,7 @@ export function renderReportHtml(report: SyncReport): string {
       <tbody></tbody>
     </table></div>
     <div class="empty hidden" id="summaryEmpty">Apifox 未返回计数。</div>
+    <p class="failed-note hidden" id="failedNote"></p>
   </div>
 
   <div class="section hidden" id="issueSection">
@@ -206,6 +217,13 @@ export function renderReportHtml(report: SyncReport): string {
     <div class="section-head">
       <h2>接口清单<span class="count" id="endpointCount"></span></h2>
       <div class="tools">
+        <select id="statusFilter" aria-label="按同步结果筛选">
+          <option value="">同步结果：全部</option>
+          <option value="created">新建</option>
+          <option value="updated">更新</option>
+          <option value="failed">失败</option>
+          <option value="unknown">未知</option>
+        </select>
         <input id="filter" type="search" placeholder="过滤 名称/方法/路径/目录/文件">
         <button type="button" id="btnCopyEndpoints">复制清单 (TSV)</button>
         <button type="button" id="btnCopyMarkdown">复制 Markdown</button>
@@ -220,6 +238,7 @@ export function renderReportHtml(report: SyncReport): string {
           <th class="sortable" data-key="path" tabindex="0">路径</th>
           <th class="sortable" data-key="folder" tabindex="0">目录</th>
           <th class="sortable" data-key="file" tabindex="0">源文件</th>
+          <th class="sortable" data-key="status" tabindex="0">同步结果</th>
           <th>Apifox 接口</th>
         </tr>
       </thead>
@@ -228,9 +247,10 @@ export function renderReportHtml(report: SyncReport): string {
     <div class="empty hidden" id="endpointEmpty">没有接口。</div>
     <div class="empty hidden" id="endpointFilteredEmpty">没有匹配的接口。</div>
     <p class="empty hidden" id="endpointLinkNote"></p>
+    <p class="status-note hidden" id="endpointStatusNote"></p>
   </div>
 
-  <footer class="footer">由 api2apifox CLI 生成 · 计数来自 Apifox 导入结果，逐接口状态 Apifox 不返回</footer>
+  <footer class="footer">由 api2apifox CLI 生成 · 接口级成败按导入计数推断时已在页面标注；Apifox 逐条返回状态后以返回值为准</footer>
 </div>
 
 <script>
@@ -238,6 +258,7 @@ export function renderReportHtml(report: SyncReport): string {
   var sortKey = "folder";
   var sortDir = 1;
   var keyword = "";
+  var statusFilter = "";
 
   function el(id) { return document.getElementById(id); }
   function setText(id, text) { el(id).textContent = text; }
@@ -296,17 +317,29 @@ export function renderReportHtml(report: SyncReport): string {
     if (warningCount > 0) { parts.push("警告 " + warningCount); }
     setText("resultDetail", parts.join(" · "));
     el("btnOpenProject").classList.toggle("hidden", !REPORT.projectUrl);
+    // 汇总 badge 下补一句「失败 N 个接口」,让失败数不进表也能一眼看到
+    var failedNote = el("failedNote");
+    failedNote.textContent = endpoint.failed > 0 ? "失败 " + endpoint.failed + " 个接口" : "";
+    failedNote.classList.toggle("hidden", endpoint.failed <= 0);
+  }
+
+  var STATUS_LABEL = { created: "新建", updated: "更新", failed: "失败" };
+
+  function statusOf(row) {
+    return row && STATUS_LABEL[row.status] ? row.status : "unknown";
   }
 
   function visibleEndpoints() {
     var all = (REPORT && REPORT.endpoints) || [];
     var kw = keyword.trim().toLowerCase();
-    var filtered = kw
-      ? all.filter(function (r) { return [r.name, r.method, r.path, r.folder, r.controller, r.file].join(" ").toLowerCase().indexOf(kw) >= 0; })
-      : all.slice();
+    var filtered = all.filter(function (r) {
+      if (statusFilter && statusOf(r) !== statusFilter) { return false; }
+      if (!kw) { return true; }
+      return [r.name, r.method, r.path, r.folder, r.controller, r.file].join(" ").toLowerCase().indexOf(kw) >= 0;
+    });
     filtered.sort(function (a, b) {
-      var av = String(a[sortKey] || "");
-      var bv = String(b[sortKey] || "");
+      var av = sortKey === "status" ? STATUS_LABEL[statusOf(a)] || "未知" : String(a[sortKey] || "");
+      var bv = sortKey === "status" ? STATUS_LABEL[statusOf(b)] || "未知" : String(b[sortKey] || "");
       return av.localeCompare(bv, "zh-Hans-CN") * sortDir || a.path.localeCompare(b.path) * sortDir;
     });
     return filtered;
@@ -317,7 +350,7 @@ export function renderReportHtml(report: SyncReport): string {
     tbody.textContent = "";
     var all = (REPORT && REPORT.endpoints) || [];
     var rows = visibleEndpoints();
-    el("endpointCount").textContent = keyword.trim()
+    el("endpointCount").textContent = keyword.trim() || statusFilter
       ? " 共 " + all.length + " 个，筛出 " + rows.length + " 个"
       : " 共 " + all.length + " 个";
     el("endpointEmpty").classList.toggle("hidden", all.length > 0);
@@ -326,6 +359,7 @@ export function renderReportHtml(report: SyncReport): string {
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       var tr = document.createElement("tr");
+      if (row.status === "failed") { tr.className = "row-failed"; }
 
       var name = document.createElement("td");
       name.textContent = row.name;
@@ -352,8 +386,33 @@ export function renderReportHtml(report: SyncReport): string {
       file.textContent = row.file;
       tr.appendChild(file);
 
+      tr.appendChild(statusCell(row));
       tr.appendChild(linkCell(row));
       tbody.appendChild(tr);
+    }
+
+    // 状态徽标 + 失败原因悬停;无状态行显式「—」而不是空白
+    function statusCell(row) {
+      var td = document.createElement("td");
+      var label = STATUS_LABEL[row.status];
+      if (!label) {
+        td.textContent = "—";
+        td.className = "muted";
+        return td;
+      }
+      var span = document.createElement("span");
+      span.className = "status-badge status-" + row.status;
+      span.textContent = label;
+      td.appendChild(span);
+      if (row.statusReason) {
+        td.title = row.statusReason;
+        var reason = document.createElement("div");
+        reason.className = "muted";
+        reason.style.fontSize = "12px";
+        reason.textContent = row.statusReason;
+        td.appendChild(reason);
+      }
+      return td;
     }
 
     // 逐接口链接:只有 http(s) 才成为可点链接(数据来自 JSON 载荷,不拼标签)
@@ -424,6 +483,11 @@ export function renderReportHtml(report: SyncReport): string {
     var note = el("endpointLinkNote");
     note.textContent = linkInfo.reason || "";
     note.classList.toggle("hidden", !linkInfo.reason);
+    // 状态归因注记:推断出的成败必须标注口径,不能与 Apifox 逐条返回混为一谈
+    var statusInfo = linkInfo.statuses || {};
+    var statusNote = el("endpointStatusNote");
+    statusNote.textContent = statusInfo.reason || "";
+    statusNote.classList.toggle("hidden", !statusInfo.reason);
     renderResultBanner();
     renderSummary();
     renderEndpoints();
@@ -441,12 +505,18 @@ export function renderReportHtml(report: SyncReport): string {
   }
 
   function endpointTsv() {
-    var lines = ["接口名称\\t方法\\t路径\\t目录\\t源文件\\tApifox 接口\\tMock 地址"];
+    var lines = ["接口名称\\t方法\\t路径\\t目录\\t源文件\\t同步结果\\tApifox 接口\\tMock 地址"];
     var rows = visibleEndpoints();
     for (var i = 0; i < rows.length; i++) {
-      lines.push([rows[i].name, rows[i].method, rows[i].path, rows[i].folder, rows[i].file, linkText(rows[i]), rows[i].mockUrl || ""].join("\\t"));
+      lines.push([rows[i].name, rows[i].method, rows[i].path, rows[i].folder, rows[i].file, statusText(rows[i]), linkText(rows[i]), rows[i].mockUrl || ""].join("\\t"));
     }
     return lines.join("\\n");
+  }
+
+  // 失败行复制时带原因,否则粘贴出去的「失败」没法排查
+  function statusText(row) {
+    var label = STATUS_LABEL[row.status] || "";
+    return label && row.statusReason ? label + "（" + row.statusReason + "）" : label;
   }
 
   // 降级行必须带说明:否则复制出去的项目页会被当成接口文档页
@@ -471,10 +541,10 @@ export function renderReportHtml(report: SyncReport): string {
     if ((REPORT.endpointLinks || {}).reason) {
       lines.push("", "> 链接说明：" + REPORT.endpointLinks.reason);
     }
-    lines.push("", "| 接口名称 | 方法 | 路径 | 目录 | Apifox 接口 | Mock 地址 |", "| --- | --- | --- | --- | --- | --- |");
+    lines.push("", "| 接口名称 | 方法 | 路径 | 目录 | 同步结果 | Apifox 接口 | Mock 地址 |", "| --- | --- | --- | --- | --- | --- | --- |");
     var endpoints = visibleEndpoints();
     for (var j = 0; j < endpoints.length; j++) {
-      lines.push("| " + mdCell(endpoints[j].name) + " | " + mdCell(endpoints[j].method) + " | " + mdCell(endpoints[j].path) + " | " + mdCell(endpoints[j].folder) + " | " + mdCell(linkText(endpoints[j])) + " | " + mdCell(endpoints[j].mockUrl) + " |");
+      lines.push("| " + mdCell(endpoints[j].name) + " | " + mdCell(endpoints[j].method) + " | " + mdCell(endpoints[j].path) + " | " + mdCell(endpoints[j].folder) + " | " + mdCell(statusText(endpoints[j])) + " | " + mdCell(linkText(endpoints[j])) + " | " + mdCell(endpoints[j].mockUrl) + " |");
     }
     var errors = REPORT.errors || [];
     if (errors.length) {
@@ -518,6 +588,10 @@ export function renderReportHtml(report: SyncReport): string {
 
   el("filter").addEventListener("input", function (event) {
     keyword = event.target.value || "";
+    renderEndpoints();
+  });
+  el("statusFilter").addEventListener("change", function (event) {
+    statusFilter = event.target.value || "";
     renderEndpoints();
   });
 
