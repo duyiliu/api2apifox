@@ -36,6 +36,10 @@ export interface ApifoxSettings {
   maxDependencyJars: number;
   /** Apifox 请求失败后的重试次数(默认 2;0 表示完全关闭) */
   retryCount: number;
+  /** 是否维护本地同步基线并做差异预览/增量同步(默认 true) */
+  syncBaseline: boolean;
+  /** 导入时是否清理 Apifox 侧未匹配资源(默认 false,仅显式开启) */
+  deleteUnmatchedResources: boolean;
   /** 是否在 Java Controller 方法上方显示 CodeLens「同步此接口」(默认 true) */
   enableCodeLens: boolean;
   /** 「复制为 cURL」生成命令时使用的基础 URL(缺省 http://localhost:8080) */
@@ -69,6 +73,8 @@ export function getSettings(): ApifoxSettings {
     dependencyJars: cfg.get<string[]>("dependencyJars", []),
     maxDependencyJars: cfg.get<number>("maxDependencyJars", 120),
     retryCount: cfg.get<number>("retryCount", 2),
+    syncBaseline: cfg.get<boolean>("syncBaseline", true),
+    deleteUnmatchedResources: cfg.get<boolean>("deleteUnmatchedResources", false),
     enableCodeLens: cfg.get<boolean>("enableCodeLens", true),
     baseUrl: cfg.get<string>("baseUrl", "http://localhost:8080"),
     openapiInfoVersion: cfg.get<string>("openapiInfoVersion", ""),

@@ -85,6 +85,7 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 | `--project-id <id>` | 目标 Apifox 项目 ID（也可用 `API2APIFOX_PROJECT_ID`） |
 | `--token <token>` | 一次性令牌；优先用环境变量 `API2APIFOX_TOKEN`，避免进 shell 历史 |
 | `--dry-run` | 只预检，不联网写入 |
+| `--incremental` | 仅同步变更：相对本地基线的新增/已变更接口才进入导入包 |
 | `-y, --yes` | 非交互环境必须显式确认 |
 | `--no-report` | 不生成/打开同步结果报告页 |
 | `--endpoint-conflict <策略>` | 接口冲突策略：`OVERWRITE_EXISTING` / `AUTO_MERGE` / `KEEP_EXISTING` / `CREATE_NEW` |
@@ -99,6 +100,14 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes -
 ```
 
 真实写入后默认生成一份自包含 HTML 报告并用系统默认浏览器打开，路径在 `result.reportPath`；`--no-report` 可关闭。报告写入系统临时目录 `api2apifox-sync-report-<projectId>.html`，重复同步原地覆盖。
+
+#### 本地基线与差异清单（默认开启）
+
+配置键 `syncBaseline` 默认 `true`。每次成功同步后，CLI 在项目根目录写 `.api2apifox-sync-baseline.json`，按 `projectId + 同步范围` 分区——同一项目下全量 / `--file` / `--endpoint` / 组合筛选各自独立，换项目互不污染。
+
+- `--dry-run` 的信封多出 `result.baseline`：`{ hasBaseline, added[], changed[], unchanged[], removed[], schemasChanged }`。`removed` 表示「基线里有、当前源码里没有」——疑似 Apifox 过期接口，默认只列出来不删除。
+- `--incremental` 只把 `added`/`changed` 对应的 operation 放进导入包（`components/schemas` 整体保留）；无基线按全量，`components` 有变化退回全量，零变化不发请求。
+- 远端清理默认关闭：配置键 `deleteUnmatchedResources` 显式 `true` 后导入才删除 Apifox 侧未匹配资源；关闭时 `removed` 只是告警。
 
 ### config
 
@@ -129,7 +138,9 @@ api2apifox config --project . --format json
     "enumFieldDoc": false
   },
   "timeoutMs": 300000,
-  "retryCount": 2
+  "retryCount": 2,
+  "syncBaseline": true,
+  "deleteUnmatchedResources": false
 }
 ```
 

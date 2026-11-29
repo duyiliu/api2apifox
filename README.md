@@ -72,6 +72,22 @@ api2apifox config --project . --format json                  # 查看生效配�
 
 `sync` 真正写入后会在浏览器自动弹出同步结果报告页（汇总计数、错误警告、接口清单，同 VS Code 结果面板）；`--no-report` 可关闭。
 
+### 增量同步与本地基线
+
+默认开启（配置键 `syncBaseline`，扩展侧 `apifoxHelper.syncBaseline`）。每次成功同步后，CLI 在项目根目录写入 `.api2apifox-sync-baseline.json`，扩展把同结构的基线存在 workspaceState；按 `projectId + 同步范围` 隔离，换项目互不污染。
+
+```bash
+api2apifox sync --project . --project-id 123456 --dry-run --format json
+# → result.baseline: { added / changed / unchanged / removed / schemasChanged }
+api2apifox sync --project . --project-id 123456 --yes --incremental --format json
+# → 只把新增/已变更接口放进导入包；未变化接口不上传
+```
+
+- `--dry-run` 在启用基线时附带四类差异清单：`added`（新增）、`changed`（已变更）、`unchanged`（未变化）、`removed`（源码已删除、Apifox 侧疑似过期）。
+- `--incremental` 仅同步变更：相对该范围基线的新增/已变更接口才进入导入包；无基线时按全量处理，`components/schemas` 有变更时也会退回全量（模型变更无法用接口键表达）。零变化时不发请求。
+- 远端清理默认关闭：`deleteUnmatchedResources` 配置（扩展侧 `apifoxHelper.deleteUnmatchedResources`）显式置 `true` 后，导入才会删除 Apifox 侧未匹配资源；关闭时 `removed` 清单只是告警，不动远端。
+- 扩展侧：接口树顶部出现基线差异行（🆕新增 / ✏️已变更 / ✔未变化 / ⚠远端疑似过期），接口行 description 前缀同步状态徽标；命令 `仅同步变更到 Apifox` 走同一工作区基线。
+
 ### 范围与筛选
 
 ```bash
@@ -204,6 +220,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | 命令 | 说明 |
 | --- | --- |
 | `同步整个项目到 Apifox` | 扫描全部源码并同步 |
+| `仅同步变更到 Apifox` | 相对上次成功同步只上传新增/已变更接口(本地基线,需开启 `apifoxHelper.syncBaseline`) |
 | `同步勾选的接口到 Apifox` | 只同步列表中勾选的接口 |
 | `同步当前文件到 Apifox` | 右键 Java 文件(资源管理器/编辑器)或命令面板 |
 | `同步光标处接口到 Apifox` | 光标停在接口方法内执行,或点方法上方 CodeLens「▲ 同步此接口」 |
@@ -237,6 +254,8 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | `apifoxHelper.schemaFolderId` | `0` | 可选,数据模型导入到该目录(填 Apifox 目录的数字 ID;目录查询接口已被 Apifox 下线,无法按名查找) |
 | `apifoxHelper.baseUrl` | `http://localhost:8080` | 「复制为 cURL」生成命令时使用的基础 URL(协议 + 主机 + 端口,不含路径) |
 | `apifoxHelper.openapiInfoVersion` | 空 | OpenAPI `info.version` 显式值(如 `2.1.0`);留空时自动读取工作区根 `pom.xml` 的 `<version>`(剔除 `-SNAPSHOT` 后缀),取不到则为 `1.0.0` |
+| `apifoxHelper.syncBaseline` | `true` | 是否维护本地同步基线;开启后接口树标记「新增/已变更/未变化/远端疑似过期」,支持「仅同步变更」命令 |
+| `apifoxHelper.deleteUnmatchedResources` | `false` | 危险开关:开启后导入会删除 Apifox 侧未匹配资源;默认关闭,源码已删除接口只标记不清理远端 |
 
 > 设置中心保存的项目绑定(`projectId`/`projectName`/`teamName`/`apiBaseUrl` 等)写入**工作区** `.vscode/settings.json`,会随仓库提交共享给团队(便于成员共用同一目标项目);访问令牌始终存在系统 SecretStorage,不落任何文件。
 

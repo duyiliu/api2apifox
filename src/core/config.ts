@@ -29,6 +29,8 @@ interface FileConfig {
   maxDependencyJars?: unknown;
   timeoutMs?: unknown;
   retryCount?: unknown;
+  syncBaseline?: unknown;
+  deleteUnmatchedResources?: unknown;
   title?: unknown;
   $schema?: unknown;
 }
@@ -58,6 +60,8 @@ export interface ConfigOverrides {
   maxDependencyJars?: number;
   timeoutMs?: number;
   retryCount?: number;
+  syncBaseline?: boolean;
+  deleteUnmatchedResources?: boolean;
   title?: string;
 }
 
@@ -125,6 +129,10 @@ export function resolveConfig(
     timeoutMs: 300_000,
     // 429/5xx 与瞬时网络错误默认再试 2 次(1s、3s),0 完全关闭
     retryCount: 2,
+    // 本地同步基线默认开启:--dry-run 差异清单与增量同步都靠它;false 退回无基线旧行为
+    syncBaseline: true,
+    // 远端清理是破坏性操作,只能显式开启;默认对「源码已删除」接口只告警
+    deleteUnmatchedResources: false,
   };
 
   type SourceKey = keyof Omit<ResolvedConfig, "projectRoot" | "title">;
@@ -158,6 +166,8 @@ export function resolveConfig(
   applyFile(config, sources, "maxDependencyJars", numberValue(fileConfig.maxDependencyJars, "maxDependencyJars", diagnostics), fileSource);
   applyFile(config, sources, "timeoutMs", numberValue(fileConfig.timeoutMs, "timeoutMs", diagnostics), fileSource);
   applyFile(config, sources, "retryCount", numberValue(fileConfig.retryCount, "retryCount", diagnostics), fileSource);
+  applyFile(config, sources, "syncBaseline", booleanValue(fileConfig.syncBaseline, "syncBaseline", diagnostics), fileSource);
+  applyFile(config, sources, "deleteUnmatchedResources", booleanValue(fileConfig.deleteUnmatchedResources, "deleteUnmatchedResources", diagnostics), fileSource);
   applyFile(config, sources, "openapiInfoVersion", openapiInfoVersionValue(fileConfig.openapiInfoVersion, diagnostics), fileSource);
   if (typeof fileConfig.title === "string" && fileConfig.title.trim()) {
     config.title = fileConfig.title.trim();
@@ -232,6 +242,8 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "maxDependencyJars",
     "timeoutMs",
     "retryCount",
+    "syncBaseline",
+    "deleteUnmatchedResources",
     "token",
   ]);
   for (const key of Object.keys(config)) {

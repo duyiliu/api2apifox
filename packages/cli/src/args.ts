@@ -26,6 +26,8 @@ export interface CliOptions {
   token?: string;
   dryRun: boolean;
   yes: boolean;
+  /** 仅同步变更(相对本地基线新增/已变更的接口);需本地基线(syncBaseline 配置) */
+  incremental: boolean;
   /** 不生成并打开同步结果报告页(sync 专用) */
   noReport: boolean;
   endpointConflictBehavior?: ConflictBehavior;
@@ -65,6 +67,7 @@ const argumentOptions = {
   token: { type: "string" },
   "dry-run": { type: "boolean", default: false },
   yes: { type: "boolean", short: "y", default: false },
+  incremental: { type: "boolean", default: false },
   "no-report": { type: "boolean", default: false },
   "endpoint-conflict": { type: "string" },
   "schema-conflict": { type: "string" },
@@ -129,6 +132,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     token: parsed.values.token,
     dryRun: parsed.values["dry-run"] ?? false,
     yes: parsed.values.yes ?? false,
+    incremental: parsed.values.incremental ?? false,
     noReport: parsed.values["no-report"] ?? false,
     endpointConflictBehavior: parseConflict(parsed.values["endpoint-conflict"], "--endpoint-conflict"),
     schemaConflictBehavior: parseConflict(parsed.values["schema-conflict"], "--schema-conflict"),

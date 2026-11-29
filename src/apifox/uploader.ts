@@ -11,6 +11,15 @@ import {
 } from "./client";
 import { getToken, setToken } from "../config/secret";
 import { saveProjectId, ApifoxSettings } from "../config/settings";
+import {
+  BaselineDiff,
+  BaselineStore,
+  diffBaseline,
+  loadBaselineFile,
+  operationKey,
+  specForEndpoints,
+  updateBaseline,
+} from "../core/syncBaseline";
 import { AnalyzeOutput } from "../pipeline";
 
 export const TOKEN_HELP_URL = "https://apifox.com/help/settings/personal-access-token";
@@ -254,6 +263,21 @@ export interface SyncOutcome {
   endpoints: ImportEndpointResult[];
   /** 本次同步实际发生的重试（空数组表示一次成功） */
   retries: RetryEvent[];
+  /** 相对本地基线的四类差异(启用基线时出现) */
+  baseline?: BaselineDiff;
+  /** 本次是否为「仅同步变更」且实际收窄了导入包 */
+  incremental: boolean;
+  /** 本次导入实际包含的接口数(增量模式下可能小于 analyzed.endpoints) */
+  uploadedCount: number;
+}
+
+export interface SyncToApifoxOptions {
+  /** 基线存储(扩展侧 workspaceState);settings.syncBaseline=false 时忽略 */
+  baselineStore?: BaselineStore;
+  /** 基线分区键(调用方自定,需前缀避免与 CLI 的 file:/endpoint: 键撞车);缺省 "workspace" */
+  scopeKey?: string;
+  /** 仅同步变更(相对基线的新增/已变更) */
+  incrementalOnly?: boolean;
 }
 
 /**
@@ -268,11 +292,56 @@ export interface SyncOutcome {
 export async function syncToApifox(
   client: ApifoxClient,
   settings: ApifoxSettings,
-  analyzed: AnalyzeOutput
+  analyzed: AnalyzeOutput,
+  options: SyncToApifoxOptions = {}
 ): Promise<SyncOutcome> {
   const { spec, endpoints, warnings } = analyzed;
   if (!endpoints.length) {
-    return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [], retries: [] };
+    return {
+      ok: true,
+      message: "未发现任何 REST 接口,未同步任何内容",
+      counters: {},
+      errors: [],
+      endpoints: [],
+      retries: [],
+      incremental: false,
+      uploadedCount: 0,
+    };
+  }
+
+  const scopeKey = options.scopeKey ?? "workspace";
+  const baselineEnabled = settings.syncBaseline !== false && options.baselineStore !== undefined;
+  const baselineFile = baselineEnabled && options.baselineStore ? loadBaselineFile(options.baselineStore) : undefined;
+  const previous = baselineFile?.projects[String(settings.projectId)]?.[scopeKey];
+  const baselineDiff = baselineEnabled ? diffBaseline(previous, spec, endpoints) : undefined;
+
+  // 仅同步变更:新增/已变更进入导入包;schema 摘要变了退回全量(模型变更无法按路由裁剪)
+  let uploadEndpoints = endpoints;
+  let uploadSpec = spec;
+  let incremental = false;
+  if (options.incrementalOnly && baselineDiff?.hasBaseline && !baselineDiff.schemasChanged) {
+    const dirty = new Set(
+      [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
+    );
+    uploadEndpoints = endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    uploadSpec = specForEndpoints(spec, uploadEndpoints);
+    incremental = true;
+  } else if (options.incrementalOnly && baselineDiff?.hasBaseline) {
+    incremental = true; // schema 变更:导入包保持全量,但语义上仍是增量同步
+  }
+
+  if (incremental && !uploadEndpoints.length) {
+    return {
+      ok: true,
+      message: "相对上次成功同步没有变化,未上传任何接口",
+      counters: {},
+      errors: [],
+      endpoints: [],
+      retries: [],
+      baseline: baselineDiff,
+      incremental: true,
+      uploadedCount: 0,
+    };
   }
 
   const result = await vscode.window.withProgress(
@@ -292,17 +361,41 @@ export async function syncToApifox(
         );
       }
 
-      progress.report({ message: "导入全部接口..." });
+      progress.report({
+        message: incremental ? `导入变更接口(${uploadEndpoints.length}/${endpoints.length})...` : "导入全部接口...",
+      });
       // x-apifox-folder 已在 spec 各 operation 中,Apifox 会自动建目录;此处只做一次全量导入
-      return client.importOpenapi(settings.projectId, JSON.stringify(spec), {
+      return client.importOpenapi(settings.projectId, JSON.stringify(uploadSpec), {
         targetEndpointFolderId: undefined,
         targetSchemaFolderId: schemaFolderId,
         endpointOverwriteBehavior: settings.endpointConflictBehavior as never,
         schemaOverwriteBehavior: settings.schemaConflictBehavior as never,
+        // 远端清理只在全量语义下可开:增量导入包是子集,开了会把未上传接口误删
+        deleteUnmatchedResources: settings.deleteUnmatchedResources === true && !incremental,
         updateFolderOfChangedEndpoint: settings.updateFolderOfChangedEndpoint,
       });
     }
   );
+
+  // 有失败项时不回写基线:失败接口下次仍会出现在差异清单里,避免把半失败状态记成已同步
+  const importClean =
+    result.errors.length === 0 && !Object.keys(result.counters).some((k) => /Failed$/i.test(k) && result.counters[k] > 0);
+  if (baselineEnabled && options.baselineStore && importClean) {
+    try {
+      const next = updateBaseline(baselineFile, {
+        projectId: settings.projectId,
+        scopeKey,
+        spec,
+        endpoints,
+        merge: incremental,
+        // removedKeys 语义 = 本次导入确实清理掉的基线键;增量模式下导入是子集,清理永不生效
+        clearedRemoved: settings.deleteUnmatchedResources === true && !incremental,
+      });
+      options.baselineStore.save(next);
+    } catch {
+      // 基线写失败不阻断同步
+    }
+  }
 
   return {
     ok: true,
@@ -311,6 +404,9 @@ export async function syncToApifox(
     errors: result.errors,
     endpoints: result.endpoints ?? [],
     retries: client.retryEvents,
+    baseline: baselineDiff,
+    incremental,
+    uploadedCount: uploadEndpoints.length,
   };
 }
 

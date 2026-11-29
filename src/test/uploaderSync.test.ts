@@ -55,12 +55,12 @@ test("refresh failure ends team selection with an error", async () => {
  assert.equal(await selectProject({listTeams: async () => { if (++calls > 1) throw new Error("refresh failed"); return [team]; }}), false);
  assert.ok(messages.some(s => s.includes("refresh failed")));
 });
-test("extension forwards invalid conflict values and omits deleteUnmatchedResources", async () => {
+test("extension forwards invalid conflict values and deleteUnmatchedResources=false by default", async () => {
  let options: any; const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
  const settings = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "INVALID", schemaConflictBehavior: "INVALID", updateFolderOfChangedEndpoint: true};
  await syncToApifox(client, settings, {spec: {}, endpoints: [{}], warnings: []});
  assert.equal(options.endpointOverwriteBehavior, "INVALID"); assert.equal(options.schemaOverwriteBehavior, "INVALID");
- assert.equal(Object.hasOwn(options, "deleteUnmatchedResources"), false);
+ assert.equal(options.deleteUnmatchedResources, false);
 });
 
 test("clearing a token deletes it and getToken returns undefined", async () => {

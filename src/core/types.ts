@@ -1,5 +1,6 @@
 import { AnalyzeOutput } from "../pipeline";
 import { EndpointInfo } from "../java/model";
+import type { BaselineDiff } from "./syncBaseline";
 
 export type ConflictBehavior = "OVERWRITE_EXISTING" | "AUTO_MERGE" | "KEEP_EXISTING" | "CREATE_NEW";
 
@@ -53,6 +54,16 @@ export interface ResolvedConfig {
    * timeoutMs 仍只约束单次尝试,退避等待不计入。
    */
   retryCount: number;
+  /**
+   * 是否维护本地同步基线(默认 true):记录上次成功同步的 operation 摘要,
+   * --dry-run 给出新增/已变更/未变化/源码已删除差异清单,增量同步据此裁剪导入包。
+   */
+  syncBaseline?: boolean;
+  /**
+   * 导入时是否清理 Apifox 侧未匹配资源(默认 false):仅在显式开启时生效,
+   * 关闭时基线中已消失的接口只按「疑似过期」告警,不删除远端内容。
+   */
+  deleteUnmatchedResources?: boolean;
 }
 
 export type ConfigSource = "default" | `file:${string}` | `env:${string}` | "cli";
@@ -96,4 +107,6 @@ export interface SyncResult {
   };
   counters: Record<string, number>;
   errors: { message?: string; code?: string }[];
+  /** 与本地基线的差异清单;未启用/未提供基线存储时不出现 */
+  baseline?: BaselineDiff;
 }

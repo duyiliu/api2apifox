@@ -408,6 +408,10 @@ export function activate(context: vscode.ExtensionContext): void {
     scopeLabel: string;
     confirm?: boolean;
     selection?: { visible: number; hidden: number };
+    /** 基线分区键(默认 workspace 全量);子集同步各自独立,互不覆盖 */
+    baselineScopeKey?: string;
+    /** 仅同步变更(相对该 scope 的基线) */
+    incrementalOnly?: boolean;
   };
 
   /** 同步一组接口(整包/单文件/单接口共用):先校验账号项目,再解析、确认并上传。 */
@@ -463,7 +467,13 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         try {
           const settings = getSettings();
-          const outcome = await syncToApifox(client, settings, analyzed);
+          const outcome = await syncToApifox(client, settings, analyzed, {
+            baselineStore: settings.syncBaseline ? treeProvider.baselineStore : undefined,
+            scopeKey: options.baselineScopeKey ?? "workspace",
+            incrementalOnly: options.incrementalOnly,
+          });
+          // 同步成功后接口树的基线徽标要跟着刷新(子集同步不影响 workspace 基线)
+          treeProvider.notifyBaselineUpdated();
           // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
           SyncResultPanel.createOrShow(
             buildSyncReport({
@@ -481,6 +491,8 @@ export function activate(context: vscode.ExtensionContext): void {
               endpointConflictBehavior: settings.endpointConflictBehavior,
               schemaConflictBehavior: settings.schemaConflictBehavior,
               folderOf: folderKeyForTree,
+              // 基线差异随报告进面板:接口行状态徽标 + 「本地基线差异」小节
+              baseline: outcome.baseline,
               workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
             })
           );
@@ -819,7 +831,7 @@ export function activate(context: vscode.ExtensionContext): void {
           return undefined;
         }
         return cache.analyzeSubset(allFiles, await analyzeOptions(), (ep) => wanted.has(`${ep.method} ${ep.path}`), `folder:${node.key}`);
-      }, { scopeLabel: `目录「${node.key}」`, confirm: true });
+      }, { scopeLabel: `目录「${node.key}」`, confirm: true, baselineScopeKey: `ext-folder:${node.key}` });
     }),
     vscode.commands.registerCommand("apifoxHelper.syncCheckedApis", async () => {
       const stats = treeProvider.getSelectionStats();
@@ -872,7 +884,13 @@ export function activate(context: vscode.ExtensionContext): void {
           (ep) => wanted.has(`${ep.method} ${ep.path}`),
           `checked:${[...wanted].sort().join("")}`
         );
-      }, { scopeLabel, confirm: true, selection });
+      }, {
+        scopeLabel,
+        confirm: true,
+        selection,
+        // 勾选集合随选择变化,用固定键存最近一次勾选同步的基线,不与 workspace 基线混用
+        baselineScopeKey: "ext-checked",
+      });
     }),
     vscode.commands.registerCommand("apifoxHelper.syncEndpoint", async (node?: ApiTreeNode) => {
       if (!node || node.kind !== "endpoint") {
@@ -890,7 +908,7 @@ export function activate(context: vscode.ExtensionContext): void {
           (e) => e.fsPath === ep.fsPath && e.method === ep.method && e.path === ep.path,
           `ep:${ep.fsPath}:${ep.method} ${ep.path}`
         );
-      }, { scopeLabel: `${ep.method} ${ep.path}` });
+      }, { scopeLabel: `${ep.method} ${ep.path}`, baselineScopeKey: `ext-endpoint:${ep.method} ${ep.path}` });
     }),
     vscode.commands.registerCommand("apifoxHelper.copyEndpointPath", async (node?: ApiTreeNode) => {
       if (!node || node.kind !== "endpoint") {
@@ -960,6 +978,12 @@ export function activate(context: vscode.ExtensionContext): void {
           label: "$(repo-sync) 同步工作区全部接口",
           description: "全量扫描并同步到 Apifox",
           action: () => vscode.commands.executeCommand("apifoxHelper.syncWorkspace"),
+          sync: true,
+        },
+        {
+          label: "$(diff) 仅同步变更的接口",
+          description: "相对上次成功同步,只上传新增/已变更接口(本地基线)",
+          action: () => vscode.commands.executeCommand("apifoxHelper.syncIncrementalWorkspace"),
           sync: true,
         },
         {
@@ -1093,7 +1117,7 @@ export function activate(context: vscode.ExtensionContext): void {
           (ep) => ep.fsPath === target.fsPath || ep.ownerFsPath === target.fsPath,
           `file:${target.fsPath}`
         );
-      }, { scopeLabel: `当前文件 ${path.basename(target.fsPath)}` });
+      }, { scopeLabel: `当前文件 ${path.basename(target.fsPath)}`, baselineScopeKey: `ext-file:${target.fsPath}` });
     })
   );
 
@@ -1137,7 +1161,28 @@ export function activate(context: vscode.ExtensionContext): void {
           (ep) => ep.fsPath === endpoint.fsPath && ep.method === endpoint.method && ep.path === endpointPath,
           `ep:${endpoint.fsPath}:${endpoint.method} ${endpointPath}`
         );
-      }, { scopeLabel: `${endpoint.method} ${endpointPath}` });
+      }, { scopeLabel: `${endpoint.method} ${endpointPath}`, baselineScopeKey: `ext-endpoint:${endpoint.method} ${endpointPath}` });
+    })
+  );
+
+  // 命令:仅同步变更(相对「整个工作区」基线的新增/已变更接口才进入导入包)
+  context.subscriptions.push(
+    vscode.commands.registerCommand("apifoxHelper.syncIncrementalWorkspace", async () => {
+      const settings = getSettings();
+      if (!settings.syncBaseline) {
+        vscode.window.showWarningMessage("增量同步需要本地基线:请在设置中开启 apifoxHelper.syncBaseline");
+        return;
+      }
+      await doSync(
+        "没有扫描到任何 Java 源文件",
+        (token) => analyzeWorkspace(undefined, token),
+        {
+          scopeLabel: "整个工作区(仅变更)",
+          confirm: true,
+          incrementalOnly: true,
+          baselineScopeKey: "workspace",
+        }
+      );
     })
   );
 
