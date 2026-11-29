@@ -330,6 +330,21 @@
           "default": true,
           "description": "是否在 Java Controller 方法上方显示「同步此接口」的 CodeLens 快捷按钮。"
         },
+        "apifoxHelper.autoSync": {
+          "type": "string",
+          "enum": [
+            "off",
+            "file",
+            "checked"
+          ],
+          "default": "off",
+          "enumDescriptions": [
+            "关闭:保存 Java 文件只刷新接口列表,不自动同步",
+            "保存后自动同步当前文件(防抖 800ms)",
+            "保存后自动同步接口列表中已勾选的接口(防抖 800ms)"
+          ],
+          "description": "Java 文件保存后自动同步到 Apifox。有同步(含「同步整个项目」)正在进行时跳过本次自动同步,待其结束后补同步;失败不打断编码,只在状态栏弱提示,明细写入「api2apifox」输出面板。"
+        },
         "apifoxHelper.projectId": {
           "type": "number",
           "default": 0,

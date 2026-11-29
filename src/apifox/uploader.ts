@@ -277,7 +277,7 @@ export async function syncToApifox(
    * 用子集(单文件/单接口/勾选)同步时打开它会把没选中的接口一起删掉,
    * 因此非全量范围一律不删除。
    */
-  options: { workspaceScope?: boolean } = {}
+  options: { workspaceScope?: boolean; quiet?: boolean } = {}
 ): Promise<SyncOutcome> {
   const { spec, endpoints, warnings } = analyzed;
   if (!endpoints.length) {
@@ -295,7 +295,7 @@ export async function syncToApifox(
 
   const result = await vscode.window.withProgress(
     {
-      location: vscode.ProgressLocation.Notification,
+      location: options.quiet ? vscode.ProgressLocation.Window : vscode.ProgressLocation.Notification,
       title: "api2apifox:同步中...",
       cancellable: false,
     },
@@ -392,3 +392,4 @@ export function errorMessage(err: unknown): string {
   // 非开放 API 抛出的错误同样展开 cause 链,避免只剩一句 "fetch failed"
   return describeErrorChain(err);
 }
+

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { normalizeAutoSyncMode } from "../core/autoSync";
 import { DEFAULT_SCAN_EXCLUDE, DEFAULT_SCAN_INCLUDE } from "../core/deletionScope";
 
 export interface ApifoxSettings {
@@ -44,6 +45,8 @@ export interface ApifoxSettings {
    * off(默认)仅告警;description 把条件写进保留端点描述;query 再把可解析条件提升为 required 参数。
    */
   conditionDocMode: "off" | "description" | "query";
+  /** Java 文件保存后是否自动同步:off(默认)/ file(当前文件)/ checked(已勾选接口) */
+  autoSync: "off" | "file" | "checked";
   /** 额外的本地 Maven 仓库目录(自动发现 ~/.m2 之外再补充,如 D:/repository) */
   dependencyRepos: string[];
   /** 显式依赖 jar 路径(优先于仓库发现) */
@@ -92,6 +95,7 @@ export function getSettings(): ApifoxSettings {
     enableCodeLens: cfg.get<boolean>("enableCodeLens", true),
     baseUrl: cfg.get<string>("baseUrl", "http://localhost:8080"),
     openapiInfoVersion: cfg.get<string>("openapiInfoVersion", ""),
+    autoSync: normalizeAutoSyncMode(cfg.get<string>("autoSync", "off")),
   };
 }
 
