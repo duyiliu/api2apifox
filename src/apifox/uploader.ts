@@ -7,6 +7,7 @@ import {
   describeErrorChain,
   ImportEndpointResult,
   ImportResult,
+  RetryEvent,
 } from "./client";
 import { getToken, setToken } from "../config/secret";
 import { saveProjectId, ApifoxSettings } from "../config/settings";
@@ -251,6 +252,8 @@ export interface SyncOutcome {
   errors: { message?: string; code?: string }[];
   /** Apifox 回传的逐接口映射；官方接口不返回时为空数组（报告据此降级） */
   endpoints: ImportEndpointResult[];
+  /** 本次同步实际发生的重试（空数组表示一次成功） */
+  retries: RetryEvent[];
 }
 
 /**
@@ -269,7 +272,7 @@ export async function syncToApifox(
 ): Promise<SyncOutcome> {
   const { spec, endpoints, warnings } = analyzed;
   if (!endpoints.length) {
-    return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [] };
+    return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [], retries: [] };
   }
 
   const result = await vscode.window.withProgress(
@@ -303,14 +306,24 @@ export async function syncToApifox(
 
   return {
     ok: true,
-    message: formatResult(result, warnings),
+    message: formatResult(result, warnings, retryMessages(client.retryEvents)),
     counters: result.counters,
     errors: result.errors,
     endpoints: result.endpoints ?? [],
+    retries: client.retryEvents,
   };
 }
 
-export function formatResult(result: ImportResult, warnings: string[]): string {
+/** 重试记录 → 通知栏文案:让「重试过」可见,而不是只表现为同步变慢 */
+export function retryMessages(retries: RetryEvent[]): string[] {
+  return retries.map((event) => {
+    const cause = event.status > 0 ? `HTTP ${event.status}` : "网络错误";
+    const basis = event.delaySource === "retry-after" ? "按 Retry-After" : "指数退避";
+    return `已自动重试第 ${event.attempt} 次(${cause},${basis}等待 ${event.delayMs}ms)`;
+  });
+}
+
+export function formatResult(result: ImportResult, warnings: string[], retries: string[] = []): string {
   const c = result.counters;
   const parts: string[] = [];
   const endpointPart = [
@@ -342,6 +355,9 @@ export function formatResult(result: ImportResult, warnings: string[]): string {
   let msg = parts.length ? `同步完成:${parts.join(";")}` : "同步完成";
   for (const e of result.errors) {
     msg += `\n⚠ ${e.message ?? e.code ?? "未知错误"}`;
+  }
+  for (const r of retries) {
+    msg += `\n⚠ ${r}`;
   }
   for (const w of warnings) {
     msg += `\n⚠ ${w}`;

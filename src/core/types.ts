@@ -47,6 +47,12 @@ export interface ResolvedConfig {
   /** 依赖 jar 解析总数上限(直接 + 传递依赖);0 表示不做依赖解析 */
   maxDependencyJars: number;
   timeoutMs: number;
+  /**
+   * Apifox 请求失败后的重试次数;默认 2,0 表示完全关闭。
+   * 只对 429/502/503/504、导入接口的 403 互斥冲突与瞬时网络错误生效;
+   * timeoutMs 仍只约束单次尝试,退避等待不计入。
+   */
+  retryCount: number;
 }
 
 export type ConfigSource = "default" | `file:${string}` | `env:${string}` | "cli";

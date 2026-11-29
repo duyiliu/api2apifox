@@ -181,6 +181,14 @@ node "<skill-dir>/scripts/api2apifox.mjs" export --project . --baseline openapi.
 
 扫描慢时优先用 `--include` 收敛；遇到 jar 依赖里的枚举/注解读不全，用 `--dependency-repo` 或 `--dependency-jar` 补充类路径。
 
+## 自动重试
+
+同步请求遇到 429、502/503/504 或连接建立阶段的瞬时网络错误会自动再试（默认 2 次，指数退避 1s、3s，`Retry-After` 优先）；导入接口的 403「他人正在导入」额外重试一次。`--retry-count <n>`（或配置键 `retryCount`）调整次数，`0` 关闭。
+
+- 重试只发生在可安全重放的情况；`REQUEST_TIMEOUT`、连接中途断开后的 `import-openapi` 都不会被重放——先查远端再决定。
+- `--timeout-ms` 只约束单次尝试，退避等待另计。
+- 重试记录在 JSON 信封的 `warnings` 里（含等待时长与依据）；退出码语义不变，确定性失败（401/404/参数错误、500、业务码非 0）不重试。
+
 ## 参考
 
 - 完整参数、配置字段与更多示例见 [references/cli.md](references/cli.md)。

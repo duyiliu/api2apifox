@@ -55,16 +55,111 @@ export class ApifoxApiError extends Error {
 
 export const APIFOX_API_VERSION = "2024-03-28";
 
+/** 默认重试次数:429/502/503/504 与瞬时网络错误各再试 2 次 */
+export const DEFAULT_RETRY_COUNT = 2;
+/** 指数退避基数:第 n 次重试等待 1s、3s、7s… */
+export const RETRY_BASE_DELAY_MS = 1_000;
+/** 403「他人正在导入」属于导入接口的互斥冲突,只额外重试一次,避免把权限问题拖成慢失败 */
+export const RETRY_403_MAX_ATTEMPTS = 1;
+/** 可重试的网关/限流状态码;500 是确定性服务端错误,不在其中 */
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+/**
+ * 发生在「请求体尚未发出」阶段的瞬时网络错误:连接建立/DNS 解析就失败了,服务端
+ * 一个字节都没收到,因此即使非幂等请求(import-openapi)重放也安全。
+ */
+const PRE_SEND_NETWORK_CODES = new Set([
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+]);
+/**
+ * 可能发生在请求已发出之后的瞬时错误(连接被重置/管道断开/读写超时)。GET 这类幂等
+ * 请求可以重放;import-openapi 不行——此时服务端可能已经收到了 spec。
+ *
+ * 刻意不含 ECONNREFUSED / ENOTFOUND:那是代理未启动、域名写错这类确定性配置问题,
+ * 重试只会把失败拖慢几秒。
+ */
+const MID_FLIGHT_NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+]);
+
+/** 一次重试的可观测记录(CLI 转成 warnings,扩展写进同步结果) */
+export interface RetryEvent {
+  /** 第几次重试,从 1 开始 */
+  attempt: number;
+  /** 触发重试的 HTTP 状态码;网络层失败为 0 */
+  status: number;
+  /** 本次等待毫秒数 */
+  delayMs: number;
+  /** 等待依据:响应头 Retry-After 或指数退避 */
+  delaySource: "retry-after" | "backoff";
+  /** 失败摘要(已脱敏,不含令牌) */
+  reason: string;
+  url: string;
+}
+
+export interface ApifoxClientOptions {
+  /** 重试次数;默认 2,0 表示完全关闭 */
+  retryCount?: number;
+  /** 退避等待实现;测试可注入以断言等待时长而不真实睡眠 */
+  sleep?: (ms: number) => Promise<void>;
+  /** 每次重试发生时立即回调(失败路径没有返回值可读,调用方靠它拿到重试记录) */
+  onRetry?: (event: RetryEvent) => void;
+}
+
+/** 第 attempt 次重试(从 0 计)的指数退避毫秒数 */
+export function retryBackoffMs(attempt: number): number {
+  return RETRY_BASE_DELAY_MS * (2 ** (attempt + 1) - 1);
+}
+
+/**
+ * 单次尝试失败:携带重放判定所需上下文,对外仍抛原始的 ApifoxApiError。
+ * phase 区分失败发生在哪一段——request(未收到响应)/response(响应已到但读体失败或超时)/status。
+ */
+class AttemptFailure extends Error {
+  constructor(
+    readonly error: ApifoxApiError,
+    readonly phase: "request" | "response" | "status",
+    /** 命中的瞬时网络错误码;undefined 表示不是网络层可重试失败 */
+    readonly networkCode?: string,
+    /** 失败发生在请求体发出之前(服务端一个字节都没收到),重放总是安全 */
+    readonly preSend = false,
+    readonly retryAfterMs?: number
+  ) {
+    super(error.message);
+  }
+}
+
+/**
+ * 单次请求的重试策略:
+ *  - idempotent:重复执行不改变服务端状态(GET/HEAD),连接中途断开也能重放;
+ *  - retryConflict:该接口的 403 表示「他人正在导入」的互斥冲突,值得有限次重试。
+ */
+interface RequestRetryPolicy {
+  idempotent: boolean;
+  retryConflict?: boolean;
+}
+
 export class ApifoxClient {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
     private readonly apiVersion: string = APIFOX_API_VERSION,
-    /** 请求超时毫秒数;导入大文档可能偏慢,默认给足 60s */
+    /** 请求超时毫秒数;导入大文档可能偏慢,默认给足 60s。只约束单次尝试,退避等待不计入 */
     private readonly timeoutMs: number = 60_000,
     /** CLI 可传入外部取消信号;扩展调用方缺省时仅受 timeout 控制 */
-    private readonly signal?: AbortSignal
+    private readonly signal?: AbortSignal,
+    private readonly options: ApifoxClientOptions = {}
   ) {}
+
+  /** 已发生的重试记录(按发生顺序);调用方据此把「重试过」显式告知用户 */
+  readonly retryEvents: RetryEvent[] = [];
 
   /**
    * 团队列表。GET /v1/teams(未在开放 API 文档中列出,但为官方客户端在用的有效端点;
@@ -122,7 +217,13 @@ export class ApifoxClient {
       counters?: Record<string, number>;
       errors?: { message?: string; code?: string }[];
       endpoints?: unknown;
-    }>("POST", `/v1/projects/${projectId}/import-openapi`, { input: openapiJson, options });
+    }>("POST", `/v1/projects/${projectId}/import-openapi`, { input: openapiJson, options }, {
+      // import-openapi 按冲突策略声明式落库,同一 spec 重放结果幂等;但连接中途断开的
+      // 请求可能已到达服务端,因此只有「请求体未发出」的失败才允许重放。
+      idempotent: false,
+      // 403 在导入接口上表示「他人正在导入」的互斥冲突,值得有限次重试
+      retryConflict: true,
+    });
     const result: ImportResult = {
       counters: body?.counters ?? {},
       errors: body?.errors ?? [],
@@ -134,8 +235,91 @@ export class ApifoxClient {
     return result;
   }
 
-  private async request<T>(method: string, path: string, json?: unknown): Promise<T> {
+  /**
+   * 带重试的请求入口。只在「可安全重放」的失败上重试:
+   *  - 429/502/503/504:服务端已拒绝或网关已失败,重放不会造成二次写入;
+   *  - 403:仅限导入接口(他人正在导入的互斥冲突),最多额外一次;
+   *  - 请求体未发出就失败的网络错误:服务端没收到任何东西,任何请求都能重放;
+   *  - 请求可能已发出后断开的网络错误:只有幂等请求(GET/HEAD)才重放;
+   *  - 响应阶段失败(读体失败、超时)一律不重放,沿用 REQUEST_TIMEOUT 的保守语义。
+   * 取消信号触发时立即抛出 AbortError,不进入退避等待。
+   */
+  private async request<T>(
+    method: string,
+    path: string,
+    json?: unknown,
+    retry: RequestRetryPolicy = { idempotent: method === "GET" || method === "HEAD" }
+  ): Promise<T> {
     const url = this.baseUrl.replace(/\/+$/, "") + path;
+    const maxRetries = this.retryCount();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.send<T>(url, method, json);
+      } catch (error) {
+        if (!(error instanceof AttemptFailure)) {
+          throw error;
+        }
+        if (attempt >= maxRetries || !isRetryable(error, retry, attempt)) {
+          throw error.error;
+        }
+        const delayMs = error.retryAfterMs ?? retryBackoffMs(attempt);
+        this.retryEvents.push({
+          attempt: attempt + 1,
+          status: error.error.status,
+          delayMs,
+          delaySource: error.retryAfterMs === undefined ? "backoff" : "retry-after",
+          reason: error.error.message,
+          url,
+        });
+        this.options.onRetry?.(this.retryEvents[this.retryEvents.length - 1]);
+        await this.wait(delayMs);
+      }
+    }
+  }
+
+  private retryCount(): number {
+    const raw = this.options.retryCount ?? DEFAULT_RETRY_COUNT;
+    return Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : DEFAULT_RETRY_COUNT;
+  }
+
+  /** 退避等待;取消信号到达时立即中断,不等到计时结束 */
+  private wait(ms: number): Promise<void> {
+    if (this.signal?.aborted) {
+      return Promise.reject(cancellationError());
+    }
+    const sleep = this.options.sleep;
+    if (sleep) {
+      return sleep(ms).then(() => {
+        if (this.signal?.aborted) {
+          throw cancellationError();
+        }
+      });
+    }
+    if (ms <= 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        cleanup();
+        reject(cancellationError());
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.signal?.removeEventListener("abort", onAbort);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve();
+      }, ms);
+      this.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  /** 单次尝试:把 fetch 层的失败归一成 AttemptFailure,供上层判断能否重放 */
+  private async send<T>(url: string, method: string, json?: unknown): Promise<T> {
+    if (this.signal?.aborted) {
+      throw cancellationError();
+    }
     let res: Response;
     let text: string;
     try {
@@ -156,22 +340,30 @@ export class ApifoxClient {
       text = await res.text();
     } catch (err) {
       if (this.signal?.aborted) {
-        const cancelled = new Error("操作已取消");
-        cancelled.name = "AbortError";
-        throw cancelled;
+        throw cancellationError();
       }
       if (isAbortError(err)) {
-        throw new ApifoxApiError(`请求超时(${this.timeoutMs}ms):${url}`, 0);
+        // 超时只代表本地停止等待,服务端可能已执行:按响应阶段失败处理,不重放
+        throw new AttemptFailure(new ApifoxApiError(`请求超时(${this.timeoutMs}ms):${url}`, 0), "response");
       }
-      throw new ApifoxApiError(formatNetworkFailure(url, err), 0);
+      const networkCode = networkFailureCode(err);
+      throw new AttemptFailure(
+        new ApifoxApiError(formatNetworkFailure(url, err), 0),
+        "request",
+        networkCode,
+        networkCode !== undefined && PRE_SEND_NETWORK_CODES.has(networkCode)
+      );
     }
 
     // Apifox 网关对不存在的路由返回 302 跳转帮助页,fetch 跟随后是 200 HTML,会造成“假成功”;
     // 显式识别重定向,给出可定位的错误而不是静默空结果。
     if (res.redirected) {
-      throw new ApifoxApiError(
-        `请求被重定向到 ${res.url}(原路由可能已被 Apifox 下线或调整),请检查 apiBaseUrl 与插件版本`,
-        res.status
+      throw new AttemptFailure(
+        new ApifoxApiError(
+          `请求被重定向到 ${res.url}(原路由可能已被 Apifox 下线或调整),请检查 apiBaseUrl 与插件版本`,
+          res.status
+        ),
+        "response"
       );
     }
 
@@ -183,10 +375,16 @@ export class ApifoxClient {
     }
 
     if (!res.ok) {
-      throw new ApifoxApiError(humanizeError(res.status, payload), res.status);
+      throw new AttemptFailure(
+        new ApifoxApiError(humanizeError(res.status, payload), res.status),
+        "status",
+        undefined,
+        false,
+        parseRetryAfter(res.headers.get("retry-after"))
+      );
     }
     if (payload && typeof payload.code === "number" && payload.code !== 0) {
-      throw new ApifoxApiError(humanizeError(res.status, payload), res.status);
+      throw new AttemptFailure(new ApifoxApiError(humanizeError(res.status, payload), res.status), "status");
     }
     // 部分网关把逐接口映射放在 data 同级；数组响应（如 listTeams）必须保持原形状
     const unwrapped = (payload?.data ?? payload) as T;
@@ -195,6 +393,60 @@ export class ApifoxClient {
     if (!outer || !obj || (unwrapped as { endpoints?: unknown }).endpoints !== undefined) return unwrapped;
     return { ...(unwrapped as object), endpoints: outer } as T;
   }
+}
+
+function cancellationError(): Error {
+  const cancelled = new Error("操作已取消");
+  cancelled.name = "AbortError";
+  return cancelled;
+}
+
+function isRetryable(failure: AttemptFailure, policy: RequestRetryPolicy, attempt: number): boolean {
+  if (failure.phase === "status") {
+    const status = failure.error.status;
+    if (RETRYABLE_STATUS.has(status)) {
+      return true;
+    }
+    // 403 只在导入接口上代表「他人正在导入」的互斥冲突,且只额外重试一次
+    return status === 403 && policy.retryConflict === true && attempt < RETRY_403_MAX_ATTEMPTS;
+  }
+  if (failure.phase === "request") {
+    if (failure.networkCode === undefined) {
+      return false;
+    }
+    // 请求体未发出:任何请求都能安全重放(服务端没收到任何东西)
+    if (failure.preSend) {
+      return true;
+    }
+    // 请求可能已到达服务端:只有幂等请求允许重放
+    return policy.idempotent && MID_FLIGHT_NETWORK_CODES.has(failure.networkCode);
+  }
+  // 响应阶段失败(读体失败/超时):服务端可能已执行,保守不重放
+  return false;
+}
+
+/** 响应头 Retry-After:秒数或 HTTP 日期;非法值视为未提供 */
+function parseRetryAfter(value: string | null): number | undefined {
+  const raw = value?.trim();
+  if (!raw) {
+    return undefined;
+  }
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) {
+    return seconds >= 0 ? Math.round(seconds * 1000) : undefined;
+  }
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+}
+
+/**
+ * 错误链上第一个可重试的网络错误码(undici 常把真因放在 cause/AggregateError.errors 上)。
+ * 返回 undefined 表示这是确定性失败(ECONNREFUSED / ENOTFOUND / 证书错误等)。
+ */
+function networkFailureCode(err: unknown): string | undefined {
+  return collectErrorChain(err).find(
+    (node) => node.code && (PRE_SEND_NETWORK_CODES.has(node.code) || MID_FLIGHT_NETWORK_CODES.has(node.code))
+  )?.code;
 }
 
 /** Merge signals while preserving the Node.js >=20 CLI contract on versions before AbortSignal.any(). */
@@ -415,10 +667,11 @@ export function buildEndpointLinks(input: BuildEndpointLinksInput): EndpointLink
     : { mode: resolved ? "partial" : "project", reason: causes.join("；"), links };
 }
 
-/** 错误链上的单个节点:文本描述、错误名,以及命中本机地址时的端点(用于识别代理) */
+/** 错误链上的单个节点:文本描述、错误名、错误码,以及命中本机地址时的端点(用于识别代理) */
 interface ErrorNode {
   name: string;
   text: string;
+  code?: string;
   loopback?: string;
 }
 
@@ -433,6 +686,15 @@ function readText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** 错误码既可能是字符串(ECONNRESET),也可能是数字,统一成字符串便于查表 */
+function readCode(value: unknown): string | undefined {
+  const text = readText(value);
+  if (text) {
+    return text;
+  }
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : undefined;
+}
+
 function isLoopbackHost(host: string): boolean {
   const normalized = host.replace(/^\[|\]$/g, "").toLowerCase();
   return normalized === "localhost" || normalized === "::1" || normalized.startsWith("127.");
@@ -441,7 +703,7 @@ function isLoopbackHost(host: string): boolean {
 /** 单节点可读文本:以 message 为主,message 未包含 code 时补上,避免丢失 ECONNREFUSED 这类关键码 */
 function describeNode(node: Record<string, unknown>): string {
   const message = readText(node.message);
-  const code = readText(node.code);
+  const code = readCode(node.code);
   if (!code || message.includes(code)) {
     return message;
   }
@@ -468,7 +730,12 @@ function collectErrorChain(err: unknown): ErrorNode[] {
       return;
     }
     seen.add(value);
-    nodes.push({ name: readText(value.name), text: describeNode(value), loopback: loopbackEndpoint(value) });
+    nodes.push({
+      name: readText(value.name),
+      text: describeNode(value),
+      code: readCode(value.code),
+      loopback: loopbackEndpoint(value),
+    });
     if (Array.isArray(value.errors)) {
       for (const sub of value.errors) {
         visit(sub, depth + 1);

@@ -493,6 +493,12 @@
           "minimum": 0,
           "description": "依赖 jar 解析总数上限(直接 + 传递依赖)。超出部分按依赖距离从远到近丢弃并提示;0 表示不做依赖解析。"
         },
+        "apifoxHelper.retryCount": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "description": "Apifox 请求失败后的重试次数(默认 2,0 表示关闭)。仅对 429/502/503/504、导入接口的 403「他人正在导入」互斥冲突与瞬时网络错误生效;超时上限仍只约束单次请求,退避等待(1s、3s)另计。"
+        },
         "apifoxHelper.baseUrl": {
           "type": "string",
           "default": "http://localhost:8080",
@@ -524,7 +530,7 @@
     "test:host": "npm run compile && npm run build:test && node out/test/host/runHostTest.js",
     "test:vsix": "node scripts/test-vsix-install.mjs",
     "test:core": "npm run build:test && node scripts/run-tests.mjs",
-    "test:cli": "npm run build:cli && node --test packages/cli/test/cli.test.js packages/cli/test/exitCodes.test.js packages/cli/test/syncIntegration.test.js packages/cli/test/reportInjection.test.js packages/cli/test/cli-sync.test.js packages/cli/test/checkBaseline.test.js",
+    "test:cli": "npm run build:cli && node --test packages/cli/test/cli.test.js packages/cli/test/exitCodes.test.js packages/cli/test/syncIntegration.test.js packages/cli/test/reportInjection.test.js packages/cli/test/cli-sync.test.js packages/cli/test/checkBaseline.test.js packages/cli/test/retry.test.js",
     "test:coverage": "npm run build:test && c8 --reporter=text --reporter=text-summary --reporter=json-summary --include='out/pipeline.js' --include='out/core/*.js' --include='out/apifox/*.js' --include='out/openapi/*.js' --include='out/config/*.js' --include='out/java/*.js' --include='out/ui/*.js' --include='out/providers/*.js' node scripts/run-tests.mjs",
     "test:mutation": "npm run build:test && stryker run",
     "test:skill": "node --test skills/api2apifox/scripts/__tests__/wrapper.test.mjs"

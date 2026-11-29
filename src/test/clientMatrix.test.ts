@@ -92,7 +92,8 @@ test(
     for (const status of [400, 422, 500, 502, 503]) {
       stubFetch(async () => jsonResponse({ message: `server says ${status}` }, status));
       await assert.rejects(
-        new ApifoxClient("http://127.0.0.1:1", "t").listTeams(),
+        // 本用例只锁错误映射:关掉重试,避免 502/503 真的等 4 秒退避
+        new ApifoxClient("http://127.0.0.1:1", "t", undefined, undefined, undefined, { retryCount: 0 }).listTeams(),
         (err: any) => {
           assert.equal(err.status, status, `status ${status} 应被保留`);
           assert.match(err.message, new RegExp(String(status)));
@@ -106,28 +107,33 @@ test(
 );
 
 test(
-  "client:429 限流按通用失败处理(无重试、无 Retry-After 解析)并保留状态码",
+  "client:429 重试耗尽后仍抛出原错误并保留状态码",
   withFetch(async () => {
-    // 锁定现状:客户端不做自动重试;429 与 5xx 走同一分支。
-    stubFetch(async () => {
-      const res = jsonResponse({ message: "too many requests" }, 429);
-      return res;
+    // Issue #46:429 现在会重试(默认 2 次);重试用尽后必须抛出最后一次的原始错误,
+    // 不能变成「重试成功」或吞掉状态码。
+    stubFetch(async () => jsonResponse({ message: "too many requests" }, 429));
+    const client = new ApifoxClient("http://127.0.0.1:1", "t", undefined, undefined, undefined, {
+      retryCount: 2,
+      sleep: async () => undefined,
     });
-    const client = new ApifoxClient("http://127.0.0.1:1", "t");
     await assert.rejects(client.listTeams(), (err: any) => {
       assert.equal(err.status, 429);
       assert.match(err.message, /429/);
+      assert.match(err.message, /too many requests/);
       return true;
     });
+    assert.equal(client.retryEvents.length, 2, "默认重试 2 次");
   })
 );
 
 test(
-  "client:429 不做自动重试(单次调用只发一个请求)",
+  "client:retryCount=0 完全关闭重试(429 只发一个请求)",
   withFetch(async () => {
     const stub = stubFetch(async () => jsonResponse({ message: "rate limited" }, 429));
-    await assert.rejects(new ApifoxClient("http://127.0.0.1:1", "t").listTeams());
-    assert.equal(stub.urls.length, 1, "客户端不应内置重试;重试策略由调用方决定");
+    const client = new ApifoxClient("http://127.0.0.1:1", "t", undefined, undefined, undefined, { retryCount: 0 });
+    await assert.rejects(client.listTeams());
+    assert.equal(stub.urls.length, 1, "--retry-count 0 必须完全不重试");
+    assert.deepEqual(client.retryEvents, []);
   })
 );
 

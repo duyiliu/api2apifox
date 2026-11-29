@@ -863,14 +863,14 @@ test("扩展:syncToApifox 透出逐接口映射，结果面板渲染并复制链
   );
   const mapped = [{ id: 9001, method: "GET", path: "/a", mockUrl: "https://mock.apifox.cn/m2/1-0-0/9001" }];
   const outcome = await uploader.syncToApifox(
-    { importOpenapi: async () => ({ counters: { endpointCreated: 1 }, errors: [], endpoints: mapped }) },
+    { retryEvents: [], importOpenapi: async () => ({ counters: { endpointCreated: 1 }, errors: [], endpoints: mapped }) },
     { projectId: 1, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING", updateFolderOfChangedEndpoint: true },
     { spec: {}, endpoints: [{}], warnings: [] }
   );
   assert.deepEqual(outcome.endpoints, mapped);
 
   const empty = await uploader.syncToApifox(
-    { importOpenapi: async () => ({ counters: {}, errors: [] }) },
+    { retryEvents: [], importOpenapi: async () => ({ counters: {}, errors: [] }) },
     { projectId: 1, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING", updateFolderOfChangedEndpoint: true },
     { spec: {}, endpoints: [{}], warnings: [] }
   );

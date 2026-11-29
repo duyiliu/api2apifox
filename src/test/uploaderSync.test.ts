@@ -56,7 +56,7 @@ test("refresh failure ends team selection with an error", async () => {
  assert.ok(messages.some(s => s.includes("refresh failed")));
 });
 test("extension forwards invalid conflict values and omits deleteUnmatchedResources", async () => {
- let options: any; const client = {importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
+ let options: any; const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
  const settings = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "INVALID", schemaConflictBehavior: "INVALID", updateFolderOfChangedEndpoint: true};
  await syncToApifox(client, settings, {spec: {}, endpoints: [{}], warnings: []});
  assert.equal(options.endpointOverwriteBehavior, "INVALID"); assert.equal(options.schemaOverwriteBehavior, "INVALID");
