@@ -435,6 +435,11 @@
           "default": "tag",
           "description": "接口目录命名来源:@Tag 注解值(缺省类名)或 Controller 类名。"
         },
+        "apifoxHelper.includeHttpExchange": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否解析 Spring 6 声明式 HTTP 客户端接口(@HttpExchange + @GetExchange/@PostExchange/@PutExchange/@DeleteExchange/@PatchExchange)。默认关闭:@HttpExchange 是出站调用契约而非服务端接口,误同步会污染服务端目录;开启后此类接口的目录带 client: 前缀与服务端 API 区分。"
+        },
         "apifoxHelper.rootFolderName": {
           "type": "string",
           "default": "",

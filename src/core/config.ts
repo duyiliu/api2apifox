@@ -27,6 +27,7 @@ interface FileConfig {
   helperProperties?: unknown;
   securityDocMode?: unknown;
   conditionDocMode?: unknown;
+  includeHttpExchange?: unknown;
   applySpringPathPrefix?: unknown;
   dependencyRepos?: unknown;
   dependencyJars?: unknown;
@@ -58,6 +59,7 @@ export interface ConfigOverrides {
   enumFieldDoc?: boolean;
   securityDocMode?: "description" | "extension";
   conditionDocMode?: "off" | "description" | "query";
+  includeHttpExchange?: boolean;
   applySpringPathPrefix?: boolean;
   dependencyRepos?: string[];
   dependencyJars?: string[];
@@ -124,6 +126,7 @@ export function resolveConfig(
     enumFieldDoc: false,
     securityDocMode: "description",
     conditionDocMode: "off",
+    includeHttpExchange: false,
     // 默认读取 application 配置补齐真实路径前缀(网关/context-path 项目);关闭后产物与旧版本一致
     applySpringPathPrefix: true,
     dependencyRepos: [],
@@ -163,6 +166,7 @@ export function resolveConfig(
   applyFile(config, sources, "enumFieldDoc", booleanValue(helper.enumFieldDoc, "helperProperties.enumFieldDoc", diagnostics), fileSource);
   applyFile(config, sources, "securityDocMode", enumValue(fileConfig.securityDocMode, "securityDocMode", ["description", "extension"], diagnostics), fileSource);
   applyFile(config, sources, "conditionDocMode", enumValue(fileConfig.conditionDocMode, "conditionDocMode", ["off", "description", "query"], diagnostics), fileSource);
+  applyFile(config, sources, "includeHttpExchange", booleanValue(fileConfig.includeHttpExchange, "includeHttpExchange", diagnostics), fileSource);
   applyFile(config, sources, "applySpringPathPrefix", booleanValue(fileConfig.applySpringPathPrefix, "applySpringPathPrefix", diagnostics), fileSource);
   applyFile(config, sources, "dependencyRepos", stringArrayValue(fileConfig.dependencyRepos, "dependencyRepos", diagnostics), fileSource);
   applyFile(config, sources, "dependencyJars", stringArrayValue(fileConfig.dependencyJars, "dependencyJars", diagnostics), fileSource);
@@ -184,6 +188,7 @@ export function resolveConfig(
   applyEnv(config, sources, "applySpringPathPrefix", env.API2APIFOX_APPLY_SPRING_PATH_PREFIX, "API2APIFOX_APPLY_SPRING_PATH_PREFIX", parseEnvBoolean, diagnostics);
   applyEnv(config, sources, "conditionDocMode", env.API2APIFOX_CONDITION_DOC_MODE, "API2APIFOX_CONDITION_DOC_MODE",
     (raw) => (["off", "description", "query"].includes(raw) ? (raw as "off" | "description" | "query") : undefined), diagnostics);
+  applyEnv(config, sources, "includeHttpExchange", env.API2APIFOX_INCLUDE_HTTP_EXCHANGE, "API2APIFOX_INCLUDE_HTTP_EXCHANGE", parseEnvBoolean, diagnostics);
 
   for (const [key, value] of Object.entries(overrides) as [keyof ConfigOverrides, ConfigOverrides[keyof ConfigOverrides]][]) {
     if (key === "configFile" || key === "token" || value === undefined || key === "title" || key === "openapiInfoVersion") {
@@ -241,6 +246,7 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "helperProperties",
     "securityDocMode",
     "conditionDocMode",
+    "includeHttpExchange",
     "applySpringPathPrefix",
     "dependencyRepos",
     "dependencyJars",

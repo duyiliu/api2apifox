@@ -130,6 +130,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 - **Spring MVC**:`@RestController`/`@Controller` + `@GetMapping/@PostMapping/@PutMapping/@DeleteMapping/@PatchMapping/@RequestMapping`(方法级 `@RequestMapping` 未声明 `method` 时按 GET/POST/PUT/PATCH/DELETE 输出,与 Spring 匹配所有方法保持一致)
 - **Spring Cloud OpenFeign**:`@FeignClient` 接口
+- **Spring 6 声明式 HTTP 客户端**:`@HttpExchange` + `@GetExchange/@PostExchange/@PutExchange/@DeleteExchange/@PatchExchange`(`url`/`value` 作路径,`accept`/`contentType` 映射 produces/consumes;`@RequestParam/@PathVariable/@RequestBody/@RequestHeader` 参数语义与 Spring MVC 一致)。默认**关闭**——它是出站调用契约而非服务端接口,由设置 `apifoxHelper.includeHttpExchange`(扩展)/ 配置键 `includeHttpExchange`(CLI/Skill,可用环境变量 `API2APIFOX_INCLUDE_HTTP_EXCHANGE`)显式开启;开启后此类接口的目录带 `client:` 前缀,与服务端 API 分目录避免混传
 - **JAX-RS**:`@Path/@GET/@POST/@QueryParam/@PathParam/@HeaderParam/@DefaultValue/@Consumes/@Produces`
 - **Actuator 自定义端点**:`@Endpoint` + `@ReadOperation/@WriteOperation/@DeleteOperation` + `@Selector`
 - **继承接口**:方法声明在抽象父类/接口上时按具体 Controller 展开(子类覆写优先;覆写未重声明映射时回退父类声明);类级路径前缀取继承链上最近的一处(Spring `findMergedAnnotation` 口径,不叠加)
@@ -228,6 +229,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | `apifoxHelper.exportPath` | `openapi.gen.json` | 预览导出路径 |
 | `apifoxHelper.pageTypeStyle` | `mybatis-plus` | 简单名 `Page` 的展开形态:`mybatis-plus`(records/total/current)或 `spring-data`(content/totalElements/number) |
 | `apifoxHelper.folderNameSource` | `tag` | 接口目录命名来源:`tag`(@Tag 注解,缺省类名)或 `controller`(类名) |
+| `apifoxHelper.includeHttpExchange` | `false` | 解析 Spring 6 声明式 HTTP 客户端(`@HttpExchange` + `@GetExchange` 等)。默认关闭:它是出站调用契约而非服务端接口;开启后接口目录带 `client:` 前缀与服务端 API 区分 |
 | `apifoxHelper.helperProperties.enabled` | `true` | 是否识别工作区 `.apifox-helper.properties` 规则 |
 | `apifoxHelper.helperProperties.enumFieldDoc` | `false` | 枚举字段自动在描述后追加「(枚举类:类名)」 |
 | `apifoxHelper.securityDocMode` | `description` | 接口鉴权注解(`@PreAuthorize`/`@SaCheckPermission`/`@Secured` 等)的输出方式:`description` 在接口描述尾部追加「鉴权要求」小节;`extension` 写入 OpenAPI 扩展字段 `x-permission`/`x-roles`。表达式/权限串原文透传,不生成 `security`/`securitySchemes` 全局声明 |

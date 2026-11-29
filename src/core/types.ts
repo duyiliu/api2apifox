@@ -50,10 +50,13 @@ export interface ResolvedConfig {
    */
   conditionDocMode?: "off" | "description" | "query";
   /**
+  /**
    * 是否读取 application 配置并把 server.servlet.context-path / spring.mvc.servlet.path /
    * spring.webflux.base-path 拼到接口路径前。缺省视为开启;false 回到不读取配置的旧行为。
    */
   applySpringPathPrefix?: boolean;
+  /** 是否解析 Spring 6 声明式 HTTP 客户端(@HttpExchange + @GetExchange/...),默认关。 */
+  includeHttpExchange?: boolean;
   dependencyRepos: string[];
   dependencyJars: string[];
   /** 依赖 jar 解析总数上限(直接 + 传递依赖);0 表示不做依赖解析 */

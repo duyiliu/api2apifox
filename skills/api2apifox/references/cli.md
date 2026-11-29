@@ -123,6 +123,7 @@ api2apifox config --project . --format json
   "pageTypeStyle": "mybatis-plus",
   "folderNameSource": "tag",
   "securityDocMode": "description",
+  "includeHttpExchange": false,
   "rootFolderName": "",
   "updateFolderOfChangedEndpoint": true,
   "deleteUnmatchedResources": false,
@@ -140,6 +141,7 @@ api2apifox config --project . --format json
 - Token **不允许**写入配置文件；出现 `token` 字段直接报错 `CONFIG_TOKEN_FORBIDDEN`。
 - 本配置只作用于 CLI/Skill，与 VS Code 扩展的 `apifoxHelper.*` 设置（及扩展 SecretStorage 中的令牌）相互独立。
 - `securityDocMode`：`description`（默认）把接口鉴权注解（`@PreAuthorize`/`@SaCheckPermission`/`@Secured` 等）追加到接口描述尾部；`extension` 写入 `x-permission`/`x-roles` 扩展字段。均不生成 `security`/`securitySchemes`。
+- `includeHttpExchange`：`false`（默认）不解析 Spring 6 声明式 HTTP 客户端；`true` 时识别 `@HttpExchange` 接口（方法级 `@GetExchange`/`@PostExchange` 等，`url`/`value`/`path` 作路径，`accept`/`contentType` 映射 produces/consumes）。它是出站调用契约而非服务端接口，开启后接口目录带 `client:` 前缀与服务端 API 区分。
 
 ## 环境变量
 
@@ -150,6 +152,7 @@ api2apifox config --project . --format json
 | `API2APIFOX_API_BASE_URL` | 开放 API 地址（私有化部署时替换） |
 | `API2APIFOX_ENDPOINT_CONFLICT` | 接口冲突策略 |
 | `API2APIFOX_SCHEMA_CONFLICT` | 数据模型冲突策略 |
+| `API2APIFOX_INCLUDE_HTTP_EXCHANGE` | 解析 `@HttpExchange` 客户端接口（`true`/`false`，默认关） |
 
 Windows PowerShell：
 

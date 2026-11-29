@@ -40,6 +40,29 @@ test("配置文件禁止保存 token", () => {
   });
 });
 
+test("includeHttpExchange:默认关闭,配置文件/环境变量/CLI 可开启,非法值报错", () => {
+  const defaults = resolveConfig(temporaryProject());
+  assert.equal(defaults.config.includeHttpExchange, false);
+
+  const root = temporaryProject();
+  fs.writeFileSync(path.join(root, ".api2apifox.json"), JSON.stringify({ includeHttpExchange: true }));
+  const fromFile = resolveConfig(root);
+  assert.equal(fromFile.config.includeHttpExchange, true);
+  assert.match(fromFile.sources.includeHttpExchange, /^file:/);
+
+  const fromEnv = resolveConfig(temporaryProject(), {}, { API2APIFOX_INCLUDE_HTTP_EXCHANGE: "true" });
+  assert.equal(fromEnv.config.includeHttpExchange, true);
+  assert.equal(fromEnv.sources.includeHttpExchange, "env:API2APIFOX_INCLUDE_HTTP_EXCHANGE");
+
+  const fromCli = resolveConfig(root, { includeHttpExchange: false });
+  assert.equal(fromCli.config.includeHttpExchange, false);
+  assert.equal(fromCli.sources.includeHttpExchange, "cli");
+
+  const bad = temporaryProject();
+  fs.writeFileSync(path.join(bad, ".api2apifox.json"), JSON.stringify({ includeHttpExchange: "yes" }));
+  assert.throws(() => resolveConfig(bad), /includeHttpExchange 必须是布尔值/);
+});
+
 test("apiBaseUrl 只允许 http/https", () => {
   const root = temporaryProject();
   fs.writeFileSync(path.join(root, ".api2apifox.json"), JSON.stringify({ apiBaseUrl: "file:///tmp/apifox" }));

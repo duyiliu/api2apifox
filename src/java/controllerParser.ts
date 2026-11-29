@@ -27,6 +27,19 @@ const SPRING_MAPPINGS: Record<string, string[]> = {
 const REQUEST_MAPPING_DEFAULT_VERBS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 const SPRING_MAPPING_NAMES = [...Object.keys(SPRING_MAPPINGS), "RequestMapping"];
 
+/**
+ * Spring 6 声明式 HTTP 客户端的方法级注解。
+ * 与 @FeignClient 一样是**出站调用契约**而非服务端接口,默认不解析(由调用方显式开启)。
+ */
+const HTTP_EXCHANGE_MAPPINGS: Record<string, string[]> = {
+  GetExchange: ["GET"],
+  PostExchange: ["POST"],
+  PutExchange: ["PUT"],
+  DeleteExchange: ["DELETE"],
+  PatchExchange: ["PATCH"],
+};
+const HTTP_EXCHANGE_NAMES = [...Object.keys(HTTP_EXCHANGE_MAPPINGS), "HttpExchange"];
+
 const JAXRS_METHODS: Record<string, string> = {
   GET: "GET", POST: "POST", PUT: "PUT", DELETE: "DELETE", PATCH: "PATCH", HEAD: "HEAD", OPTIONS: "OPTIONS",
 };
@@ -95,7 +108,7 @@ function uniqueMediaTypes(values: string[]): string[] {
  * 接口方法可声明在抽象父类或接口中(继承),按 Spring handler 类型及其父类/接口的口径展开;
  * 单文件解析(无类型索引,如 CodeLens)时退化为仅解析本类声明的方法。
  */
-export function parseControllers(files: ParsedFile[], rules?: HelperProperties, index?: TypeIndex): ParseResult {
+export function parseControllers(files: ParsedFile[], rules?: HelperProperties, index?: TypeIndex, options?: { includeHttpExchange?: boolean }): ParseResult {
   const endpoints: EndpointInfo[] = [];
   const ruleWarnings: string[] = [];
   const warnings: string[] = [];
@@ -119,7 +132,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
       const hierarchy = [site, ...chain];
 
       // 类型风格判定:具体类型优先,抽象基类标注 @RestController 时由父类兜底
-      const flavor = detectFlavor(site, chain);
+      const flavor = detectFlavor(site, chain, options?.includeHttpExchange === true);
       if (!flavor) {
         continue;
       }
@@ -136,6 +149,10 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
         (tagAnn && annStr(tagAnn.args, "name", "value")) ||
         (apiAnn && annArray(apiAnn.args, "tags", "value")[0]) ||
         typeName;
+      // HttpExchange 是出站调用客户端:tag 带 client: 前缀,避免与服务端 API 混入同一目录
+      if (flavor === "http-exchange") {
+        tag = `client:${tag}`;
+      }
       const classJavadoc = parseJavadoc(nodeJavadoc(site.carrier));
       // 类级 ignore 规则命中 → 整类不产接口
       let typeIgnored = false;
@@ -358,10 +375,17 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
         // JAX-RS 保持原有拼接行为(方法级在前,类级在后);Spring 的对应属性由方法级覆盖类级条件。
         const jaxrsMethodMedia = jaxrsMediaTypesOf(methodAnnotations);
         const springMethodMedia = springMediaTypesOf(methodAnnotations);
+        const exchangeMethodMedia = httpExchangeMediaTypesOf(methodAnnotations);
         const jaxrsConsumes = [...jaxrsMethodMedia.consumes, ...classMedia.jaxrs.consumes];
         const jaxrsProduces = [...jaxrsMethodMedia.produces, ...classMedia.jaxrs.produces];
-        const springConsumes = springMethodMedia.consumes.length ? springMethodMedia.consumes : classMedia.spring.consumes;
-        const springProduces = springMethodMedia.produces.length ? springMethodMedia.produces : classMedia.spring.produces;
+        const exchangeConsumes = [...exchangeMethodMedia.consumes, ...classMedia.exchange.consumes];
+        const exchangeProduces = [...exchangeMethodMedia.produces, ...classMedia.exchange.produces];
+        const springConsumes = flavor === "http-exchange"
+          ? exchangeConsumes
+          : springMethodMedia.consumes.length ? springMethodMedia.consumes : classMedia.spring.consumes;
+        const springProduces = flavor === "http-exchange"
+          ? exchangeProduces
+          : springMethodMedia.produces.length ? springMethodMedia.produces : classMedia.spring.produces;
         const consumes = flavor === "jaxrs"
           ? jaxrsConsumes
           : uniqueMediaTypes([...jaxrsConsumes, ...springConsumes]);
@@ -635,13 +659,16 @@ function superTypeChain(root: TypeSite, sites: Map<string, TypeSite>): TypeSite[
 }
 
 /** 类型风格判定:具体类型优先;抽象基类标注 @RestController/@Controller 时由父类兜底 */
-function detectFlavor(site: TypeSite, chain: TypeSite[]): EndpointFlavor | undefined {
+function detectFlavor(site: TypeSite, chain: TypeSite[], includeHttpExchange: boolean): EndpointFlavor | undefined {
   const probe = (s: TypeSite): EndpointFlavor | undefined => {
     if (findAnn(s.typeAnnotations, "RestController", "Controller")) {
       return "spring-mvc";
     }
     if (s.isInterface && findAnn(s.typeAnnotations, "FeignClient")) {
       return "feign";
+    }
+    if (includeHttpExchange && s.isInterface && findAnn(s.typeAnnotations, "HttpExchange")) {
+      return "http-exchange";
     }
     if (findAnn(s.typeAnnotations, "Path")) {
       return "jaxrs";
@@ -694,6 +721,16 @@ function classBasePaths(hierarchy: TypeSite[], flavor: EndpointFlavor): string[]
       const pathAnn = findAnn(s.typeAnnotations, "Path");
       if (pathAnn) {
         return pathArgsOf(pathAnn);
+      }
+    }
+    return [""];
+  }
+  if (flavor === "http-exchange") {
+    for (const s of hierarchy) {
+      const exchange = findAnn(s.typeAnnotations, "HttpExchange");
+      if (exchange) {
+        const base = annStr(exchange.args, "url", "value");
+        return base ? [base] : [""];
       }
     }
     return [""];
@@ -851,6 +888,22 @@ function resolveMapping(
     const pathAnn = findAnn(annotations, "Path");
     return [{ method: JAXRS_METHODS[verbAnn.name], paths: pathArgsOf(pathAnn ?? verbAnn) }];
   }
+  if (flavor === "http-exchange") {
+    const exchange = findAnn(annotations, ...HTTP_EXCHANGE_NAMES);
+    if (!exchange) {
+      return [];
+    }
+    const verbs = exchange.name === "HttpExchange"
+      ? normalizeVerbs(annArray(exchange.args, "method"))
+      : [...HTTP_EXCHANGE_MAPPINGS[exchange.name]];
+    if (!verbs.length) {
+      warn?.("@HttpExchange 未声明 method,已按 GET/POST/PUT/PATCH/DELETE 输出");
+      verbs.push(...REQUEST_MAPPING_DEFAULT_VERBS);
+    }
+    const paths = annArray(exchange.args, "url", "value", "path");
+    const resolved = paths.length ? paths : [""];
+    return [...new Set(verbs)].map((method) => ({ method, paths: resolved }));
+  }
   // spring-mvc / feign
   const mapping = findAnn(annotations, ...SPRING_MAPPING_NAMES);
   if (!mapping) {
@@ -885,6 +938,7 @@ interface MediaTypes {
 interface ClassMediaTypes {
   jaxrs: MediaTypes;
   spring: MediaTypes;
+  exchange: MediaTypes;
 }
 
 /** JAX-RS @Consumes/@Produces */
@@ -904,6 +958,21 @@ function springMediaTypesOf(annotations: AnnotationInfo[]): MediaTypes {
   return {
     consumes: annArray(mapping.args, "consumes").map(toMimeType),
     produces: annArray(mapping.args, "produces").map(toMimeType),
+  };
+}
+
+/**
+ * Spring 6 @HttpExchange/@XxxExchange 的媒体类型属性:
+ * contentType 是请求体 mime(-> consumes),accept 是期望的响应 mime(-> produces)。
+ */
+function httpExchangeMediaTypesOf(annotations: AnnotationInfo[]): MediaTypes {
+  const exchange = findAnn(annotations, ...HTTP_EXCHANGE_NAMES);
+  if (!exchange) {
+    return { consumes: [], produces: [] };
+  }
+  return {
+    consumes: annArray(exchange.args, "contentType").map(toMimeType),
+    produces: annArray(exchange.args, "accept").map(toMimeType),
   };
 }
 
@@ -961,7 +1030,18 @@ function classMediaTypesOf(hierarchy: TypeSite[]): ClassMediaTypes {
       break;
     }
   }
-  return { jaxrs, spring };
+  let exchange: MediaTypes = { consumes: [], produces: [] };
+  for (const site of hierarchy) {
+    const classExchange = findAnn(site.typeAnnotations, "HttpExchange");
+    if (classExchange) {
+      exchange = {
+        consumes: annArray(classExchange.args, "contentType").map(toMimeType),
+        produces: annArray(classExchange.args, "accept").map(toMimeType),
+      };
+      break;
+    }
+  }
+  return { jaxrs, spring, exchange };
 }
 
 interface EndpointArgs {
