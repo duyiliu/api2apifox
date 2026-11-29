@@ -4,6 +4,7 @@ import { AnnotationInfo } from "./annotation";
 import { HelperProperties } from "../config/helperProperties";
 import { detectValueSyntax, evalCondition, evalRuleValue, RuleContext } from "./ruleEval";
 import { resolveScopedType, typeScopeOf } from "./typeIndex";
+import { RESPONSE_WRAPPER_NAMES, TRANSPARENT_RESPONSE_WRAPPERS } from "./responseWrapper";
 
 export interface JsonSchema {
   type?: string;
@@ -286,7 +287,7 @@ function bindTypeArgument(t: TypeRef, ctx: ResolveContext, resolving = new Set<s
   }
   const name = simpleName(t.name);
   const builtin = PRIMITIVES[name] || COLLECTIONS.has(name) || MAPS.has(name) ||
-    ["ResponseEntity", "Mono", "Flux", "Optional", "Page", "PageImpl", "Slice", "IPage", "PageInfo"].includes(name);
+    RESPONSE_WRAPPER_NAMES.has(name);
   const info = builtin ? undefined : resolveScopedType(ctx.index, t.name, ctx.scope);
   return { ...t, name: info?.qualifiedName ?? t.name, args: t.args.map((arg) => bindTypeArgument(arg, ctx, resolving)) };
 }
@@ -624,8 +625,8 @@ function builtinSchema(name: string, t: TypeRef, ctx: ResolveContext): JsonSchem
   if (MAPS.has(name)) {
     return { type: "object", additionalProperties: t.args[1] ? resolveType(t.args[1], ctx) : { type: "object" } };
   }
-  // 常见包装:响应实体 / 响应式 / 可空
-  if (name === "ResponseEntity" || name === "Mono") {
+  // 常见包装:响应实体 / 响应式 / 异步返回 —— 响应体就是泛型实参
+  if (TRANSPARENT_RESPONSE_WRAPPERS.has(name)) {
     return t.args[0] ? resolveType(t.args[0], ctx) : undefined;
   }
   if (name === "Flux") {

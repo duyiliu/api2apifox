@@ -4,12 +4,15 @@ import {
   JsonSchema,
   paramRuleEngine,
   ResolveContext,
+  resolveType,
   resolveTypeText,
   SchemaRegistry,
   withRefSiblings,
 } from "../java/schemaResolver";
 import { typeScopeOf } from "../java/typeIndex";
 import { HelperProperties } from "../config/helperProperties";
+import { parseTypeText, simpleName } from "../java/typeText";
+import { SSE_RESPONSE_TYPES, TRANSPARENT_RESPONSE_WRAPPERS } from "../java/responseWrapper";
 
 export interface BuildOptions {
   /** OpenAPI info.title,一般用工作区名 */
@@ -270,9 +273,19 @@ function buildOperation(
 
   const responses: Record<string, unknown> = {};
   const okResponse: Record<string, unknown> = { description: ep.responseDescription || "OK" };
-  const innerReturn = responseInnerType(ep.returnType);
-  if (innerReturn) {
-    okResponse.content = buildContent(ep.produces, "*/*", { schema: resolveTypeText(innerReturn, opCtx) });
+  const body = responseBody(ep.returnType, opCtx, ctx.fieldWarnings, paramSubject);
+  if (body?.schema) {
+    const entry: Record<string, unknown> = { schema: body.schema };
+    if (body.description) {
+      entry.description = body.description;
+    }
+    okResponse.content = buildContent(body.mediaTypes ?? ep.produces, "*/*", entry);
+  } else if (body?.mediaTypes) {
+    const entry: Record<string, unknown> = {};
+    if (body.description) {
+      entry.description = body.description;
+    }
+    okResponse.content = buildContent(body.mediaTypes, "*/*", entry);
   }
   responses["200"] = okResponse;
 
@@ -309,18 +322,51 @@ function applyParamConstraints(p: { annotations?: AnnotationInfo[] }, schema: Js
   }
 }
 
-/** 解开 ResponseEntity<T>/Mono<T> 外壳;void/Void 返回 undefined 表示无响应体 */
-function responseInnerType(typeText?: string): string | undefined {
-  if (!typeText) {
+/** 成功响应体:可能带专属媒体类型(SSE 固定 text/event-stream) */
+interface ResponseBody {
+  schema?: JsonSchema;
+  description?: string;
+  mediaTypes?: string[];
+}
+
+/**
+ * 解开响应外壳后得到成功响应体;undefined 表示无响应体。
+ *
+ * - `ResponseEntity`/`HttpEntity`/`Mono`/`CompletableFuture`/`CompletionStage`/`Callable`/
+ *   `DeferredResult` 逐层解壳,因此 `ResponseEntity<CompletableFuture<X>>` 渲染 X;
+ * - `void`/`Void`(含 `Mono<Void>`/`DeferredResult<Void>`)按无响应体处理;
+ * - 裸包装类型(无泛型实参)降级为空 body 并告警,不抛错;
+ * - `SseEmitter`/`ResponseBodyEmitter` 标注 text/event-stream,不产出 body schema。
+ */
+function responseBody(
+  typeText: string | undefined,
+  opCtx: ResolveContext,
+  warnings?: string[],
+  subject?: string
+): ResponseBody | undefined {
+  if (!typeText?.trim()) {
     return undefined;
   }
-  let t = typeText.trim();
-  const m = /^(?:ResponseEntity|Mono|HttpEntity)\s*<(.*)>$/.exec(t);
-  if (m) {
-    t = m[1].trim();
+  let t = parseTypeText(typeText);
+  for (;;) {
+    if (t.dims > 0) {
+      break;
+    }
+    const name = simpleName(t.name);
+    if (SSE_RESPONSE_TYPES.has(name)) {
+      return { mediaTypes: ["text/event-stream"], description: "SSE 事件流(Server-Sent Events),响应体为持续推送的事件流" };
+    }
+    if (!TRANSPARENT_RESPONSE_WRAPPERS.has(name)) {
+      break;
+    }
+    if (!t.args.length) {
+      warnings?.push(`${subject ?? "接口"}: 返回裸包装类型 ${name},缺少泛型实参,无法确定响应体,已按无响应体输出`);
+      return undefined;
+    }
+    t = t.args[0];
   }
-  if (t === "void" || t === "Void") {
+  if (t.dims === 0 && (t.name === "void" || simpleName(t.name) === "Void")) {
     return undefined;
   }
-  return t;
+  return { schema: resolveType(t, opCtx) };
 }

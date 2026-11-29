@@ -116,7 +116,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | --- | --- |
 | **接口识别** | Spring MVC、Spring Cloud OpenFeign、JAX-RS、Actuator 自定义端点 |
 | **参数解析** | 常用 Spring MVC 注解、`MultipartFile`、`Pageable`;无注解简单类型按 Spring 默认规则 |
-| **模型展开** | DTO 递归展开(含静态内部类)、泛型实例化、`ResponseEntity`/`Mono`/`Flux` 解包、枚举、继承合并、循环引用 |
+| **模型展开** | DTO 递归展开(含静态内部类)、泛型实例化、`ResponseEntity`/`Mono`/`Flux` 与异步返回(`CompletableFuture`/`CompletionStage`/`Callable`/`DeferredResult`)解包、枚举、继承合并、循环引用 |
 | **分页包装** | `PageInfo`、MyBatis-Plus `IPage`、Spring Data `Page`/`PageImpl`/`Slice` 自动展开 |
 | **注解支持** | OpenAPI 3 / Swagger 2 / Javadoc 文档注解、Bean Validation、Jackson / FASTJSON / GSON、响应声明 |
 | **同步控制** | 目录命名、根目录、冲突策略可配;项目 / 文件 / 单接口(CodeLens)三种粒度;同步串行化(并发入口自动合并);同步后出「同步结果」面板(计数表 + 接口清单,可排序 / 过滤 / 复制) |
@@ -154,7 +154,9 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 - DTO 递归展开,泛型实例化(`ApiResult<List<UserVO>>` → `ApiResult«List«UserVO»»`)
 - 静态内部类展开为独立数据模型(如 `PatientSaveRequest.HealthProfileRequest`)
-- `ResponseEntity`/`Mono`/`Flux` 解包
+- 响应外壳解包:`ResponseEntity`/`HttpEntity`/`Mono`/`CompletableFuture`/`CompletionStage`/`Callable`/`DeferredResult` 渲染为泛型实参,可嵌套(如 `CompletableFuture<ResponseEntity<T>>`);`Flux<T>` 展开为数组、`Optional<T>` 加可空、`Page` 系列展开为分页对象
+- 异步返回的边界:`void`/`Void`(含 `Mono<Void>`/`DeferredResult<Void>`)不产出响应体;裸包装类型(无泛型实参)降级为空 body 并告警,不中断生成
+- `SseEmitter`/`ResponseBodyEmitter` 标注 `text/event-stream`,不产出 body schema(避免把发射器误渲染成业务对象)
 - 枚举、继承字段合并、循环引用(`$ref`)
 
 ### 分页包装内置识别
