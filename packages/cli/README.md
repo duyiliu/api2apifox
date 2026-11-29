@@ -37,6 +37,20 @@ api2apifox sync --project . --project-id 123456 --yes --timeout-ms 600000 --form
 
 如果同步返回 `REQUEST_TIMEOUT`，说明本地已停止等待，但 Apifox 服务端可能仍在继续导入。请先查询目标项目确认结果，不要立即重复同步。
 
+### 自动重试与退避
+
+429 限流、502/503/504 网关错误、以及连接建立阶段的瞬时网络错误默认再试 2 次（指数退避 1s、3s）；Apifox 返回 `Retry-After` 时按它等待，不再用退避。导入接口的 `403`（「他人正在导入」的互斥冲突）只额外重试一次。
+
+```bash
+api2apifox sync --project . --project-id 123456 --yes --retry-count 5 --format json
+```
+
+- `--retry-count <n>`：重试次数，默认 2；`0` 完全关闭。也可用配置键 `retryCount`。
+- 只在可安全重放的失败上重试：请求体尚未发出的失败、以及 `GET`/`HEAD` 这类幂等请求的连接中途断开。`import-openapi` 的连接中途断开、读体失败与超时**不重放**——服务端可能已收到导入包，沿用 `REQUEST_TIMEOUT` 的保守语义。
+- `--timeout-ms` 只约束**单次**尝试；重试的退避等待不计入该上限，总耗时另计。
+- 每次重试都会写进 JSON 信封的 `warnings`（失败信封同样带上），并带上等待时长与依据，避免重试把耗时拉长却看起来毫无原因。
+- `401`/`404`/参数错误、`500`、业务码非 0 等确定性失败不重试；`Ctrl+C`（SIGINT）取消时不重试，立即以退出码 130 返回。
+
 ## 同步结果报告页
 
 `sync` 真正写入 Apifox 后（含部分失败），会自动生成一份自包含 HTML 报告并用系统默认浏览器打开，与 VS Code 扩展的同步结果面板同源：汇总计数（新增/更新/忽略/失败）、错误与警告、可排序可过滤的接口清单，支持一键复制 TSV / Markdown。
@@ -144,14 +158,17 @@ field.type=groovy: ((it.name() == "id" || it.name().endsWith("Id")) && (it.type(
 
 本配置只作用于 CLI：它与 VS Code 扩展「api2apifox」的 `apifoxHelper.*` 设置（以及扩展 SecretStorage 中的令牌）**相互独立**，两边需分别配置，改一边不会影响另一边。反过来，扩展也不会读取本文件。
 
-`timeoutMs` 可在配置文件中设置，用于慢速网络或大型项目：
+`timeoutMs` 与 `retryCount` 可在配置文件中设置，用于慢速网络或大型项目：
 
 ```json
 {
   "projectId": 123456,
-  "timeoutMs": 600000
+  "timeoutMs": 600000,
+  "retryCount": 2
 }
 ```
+
+`retryCount` 必须是大于等于 0 的整数（默认 2，`0` 关闭重试），负数或小数会在配置解析阶段被拒绝。
 
 ## AI 调用约定
 

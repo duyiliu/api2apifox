@@ -37,6 +37,8 @@ export interface CliOptions {
   dependencyMaxJars?: number;
   /** Apifox 请求等待上限（毫秒）；导入首次建目录/接口/模型可能较慢 */
   timeoutMs?: number;
+  /** Apifox 请求失败后的重试次数；默认 2，0 表示完全关闭 */
+  retryCount?: number;
   /** 覆盖已存在接口时是否同步更新其目录；undefined 表示沿用配置文件/默认值 */
   updateFolderOfChangedEndpoint?: boolean;
   /** OpenAPI info.version 显式覆盖；undefined 表示沿用配置文件/pom.xml/默认值 */
@@ -72,6 +74,7 @@ const argumentOptions = {
   "dependency-jar": { type: "string", multiple: true, default: [] },
   "dependency-max-jars": { type: "string" },
   "timeout-ms": { type: "string" },
+  "retry-count": { type: "string" },
   "openapi-version": { type: "string" },
   "update-folder": { type: "boolean" },
   "no-update-folder": { type: "boolean" },
@@ -138,6 +141,10 @@ export function parseCliArgs(argv: string[]): CliOptions {
         ? undefined
         : parseNonNegativeInteger(parsed.values["dependency-max-jars"], "--dependency-max-jars"),
     timeoutMs: parsed.values["timeout-ms"] === undefined ? undefined : parsePositiveInteger(parsed.values["timeout-ms"], "--timeout-ms"),
+    retryCount:
+      parsed.values["retry-count"] === undefined
+        ? undefined
+        : parseNonNegativeInteger(parsed.values["retry-count"], "--retry-count"),
     openapiInfoVersion: parseOpenapiVersion(parsed.values["openapi-version"]),
     updateFolderOfChangedEndpoint: parsed.values["no-update-folder"] ? false : parsed.values["update-folder"] ? true : undefined,
   };

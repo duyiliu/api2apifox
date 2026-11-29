@@ -91,6 +91,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - `--format json` 时 stdout 只输出一个 JSON 信封，按 `ok` / `error.code` 分支；`--quiet` 隐藏非致命告警。
 - 稳定退出码：`0` 成功 / `2` 参数或确认错误 / `3` 无 Java 文件或目标接口 / `4` 鉴权错误 / `5` 网络或服务错误 / `6` 导入部分失败或检测到破坏性 API 变更 / `7` 本地错误；完整表见 SKILL.md。
 - 真正同步必须在交互终端确认或显式传 `--yes`；首次导入可能较慢，超时上限默认 300s，可用 `--timeout-ms` 调整。返回 `REQUEST_TIMEOUT` 时请先查询目标项目再重试。
+- 429 限流、502/503/504 网关错误与连接建立阶段的瞬时网络错误会自动重试（默认 2 次，指数退避 1s、3s，`Retry-After` 优先）；`--retry-count`（或配置键 `retryCount`）调整次数，`0` 关闭。`--timeout-ms` 只约束单次尝试，退避等待另计；重试记录在 JSON 信封的 `warnings` 里。
 
 > Skill/CLI 与 VS Code 扩展的配置**相互独立**：Skill/CLI 读取 `.api2apifox.json`、`API2APIFOX_*` 环境变量与命令行参数；扩展只读取 VS Code 设置 `apifoxHelper.*`，令牌保存在 VS Code SecretStorage。两边需分别配置，改一边不会影响另一边。
 
@@ -228,6 +229,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | `apifoxHelper.enableCodeLens` | `true` | 是否在 Java Controller 方法上方显示「同步此接口」快捷按钮 |
 | `apifoxHelper.dependencyJars` | `[]` | 显式依赖 jar 绝对路径(优先于仓库发现) |
 | `apifoxHelper.maxDependencyJars` | `120` | 依赖 jar 解析总数上限(直接 + 传递依赖);超出按依赖距离丢弃并提示,`0` 表示不做依赖解析 |
+| `apifoxHelper.retryCount` | `2` | Apifox 请求失败重试次数(429/502/503/504、导入接口 403 互斥、瞬时网络错误);`0` 关闭,超时上限仍只约束单次请求 |
 | `apifoxHelper.rootFolderName` | 空 | 可选,所有接口目录放到该父目录下(自动创建);目录名可含 `/` 表示多级 |
 | `apifoxHelper.updateFolderOfChangedEndpoint` | `true` | 覆盖已存在接口时同步更新其目录(对应 Apifox 导入的「更新接口所在目录」);关闭后改 `@Tag`/`rootFolderName` 不会迁移已同步接口 |
 | `apifoxHelper.schemaFolderId` | `0` | 可选,数据模型导入到该目录(填 Apifox 目录的数字 ID;目录查询接口已被 Apifox 下线,无法按名查找) |

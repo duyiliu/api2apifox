@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { ApifoxClient } from "./apifox/client";
-import { errorMessage, ensureToken, selectProject, syncToApifox } from "./apifox/uploader";
+import { errorMessage, ensureToken, retryMessages, selectProject, syncToApifox } from "./apifox/uploader";
 import { setToken } from "./config/secret";
 import { getSettings } from "./config/settings";
 import { HelperProperties, loadPropertiesFiles } from "./config/helperProperties";
@@ -319,7 +319,10 @@ export function activate(context: vscode.ExtensionContext): void {
         return undefined;
       }
     }
-    return new ApifoxClient(settings.apiBaseUrl, token);
+    // 扩展与 CLI 共用同一 client:重试次数来自设置,默认 2,0 表示关闭
+    return new ApifoxClient(settings.apiBaseUrl, token, undefined, undefined, undefined, {
+      retryCount: settings.retryCount,
+    });
   };
 
   /** 收集要分析的 Java 文件;singleFile 限定为一个文件(token 取消即中断读文件循环) */
@@ -466,7 +469,8 @@ export function activate(context: vscode.ExtensionContext): void {
             buildSyncReport({
               counters: outcome.counters,
               errors: outcome.errors,
-              warnings: analyzed.warnings,
+              // 重试必须出现在结果面板的「需要关注」里,否则同步变慢看起来毫无原因
+              warnings: [...analyzed.warnings, ...retryMessages(outcome.retries)],
               endpoints: analyzed.endpoints,
               importedEndpoints: outcome.endpoints,
               apiBaseUrl: settings.apiBaseUrl,

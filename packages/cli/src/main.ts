@@ -11,6 +11,7 @@ import { CliError, toCliError } from "./errors";
 import { diagnosticMessages, FailureEnvelope, SuccessEnvelope, writeJson, writeText } from "./output";
 import { buildCliSyncReport, folderOfEndpoint, writeReportAndOpen } from "./report";
 import { ApiDiffResult, diffOpenApiScoped, formatDiffText } from "../../../src/openapi/diff";
+import { RetryEvent } from "../../../src/apifox/client";
 
 const VERSION = (require("../package.json") as { version: string }).version;
 
@@ -20,6 +21,8 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   // 否则 AI 调用方在传错参数时只能收到 stderr 文本而拿不到 JSON 信封。
   const requestedFormat = detectRequestedFormat(argv);
   let options: CliOptions | undefined;
+  // 重试记录独立于命令结果:失败信封同样要带上,否则"为什么慢了 4 秒"无从解释
+  const retries: RetryEvent[] = [];
   const controller = new AbortController();
   const abort = () => controller.abort();
   process.once("SIGINT", abort);
@@ -110,6 +113,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           dryRun: options.dryRun,
           scopeType: scopeType(options),
           signal: controller.signal,
+          onRetry: (events) => retries.push(...events),
         });
         result = synced;
         warnings = analyzed.warnings;
@@ -126,14 +130,14 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
         break;
       }
     }
-    outputSuccess(options, result, warnings, Date.now() - startedAt);
+    outputSuccess(options, result, [...warnings, ...retryWarnings(retries)], Date.now() - startedAt);
     return 0;
   } catch (error) {
     const cliError = toCliError(error);
     if ((options?.format ?? requestedFormat) !== "json" && isBreakingDiff(cliError)) {
       writeText(formatDiffText(cliError.details as ApiDiffResult));
     }
-    outputFailure(options, cliError, Date.now() - startedAt, requestedFormat);
+    outputFailure(options, cliError, Date.now() - startedAt, requestedFormat, retryWarnings(retries));
     return cliError.exitCode;
   } finally {
     process.removeListener("SIGINT", abort);
@@ -363,6 +367,7 @@ function configOverrides(options: CliOptions): ConfigOverrides {
     maxDependencyJars: options.dependencyMaxJars,
     exportPath: options.output,
     timeoutMs: options.timeoutMs,
+    retryCount: options.retryCount,
     updateFolderOfChangedEndpoint: options.updateFolderOfChangedEndpoint,
     openapiInfoVersion: options.openapiInfoVersion,
   };
@@ -392,7 +397,8 @@ function outputFailure(
   options: CliOptions | undefined,
   error: CliError,
   durationMs: number,
-  fallbackFormat: "text" | "json"
+  fallbackFormat: "text" | "json",
+  warnings: string[] = []
 ): void {
   if ((options?.format ?? fallbackFormat) === "json") {
     const envelope: FailureEnvelope = {
@@ -408,10 +414,14 @@ function outputFailure(
         retryable: error.retryable,
         details: error.details,
       },
-      warnings: [],
+      warnings,
     };
     writeJson(envelope);
     return;
+  }
+  // 文本模式:重试告警不能只藏在 JSON 里,失败时一并写到 stderr
+  for (const warning of warnings) {
+    process.stderr.write(`api2apifox: ${warning}\n`);
   }
   process.stderr.write(`api2apifox: ${error.message}\n`);
 }
@@ -441,6 +451,15 @@ function formatTextResult(command: CliOptions["command"], result: unknown, warni
 
 function relativeFile(root: string, file: string): string {
   return path.relative(root, file).replace(/\\/g, "/");
+}
+
+/** 重试记录 → 用户可读告警:第几次、失败原因、等了多久、依据是什么 */
+function retryWarnings(retries: RetryEvent[] | undefined): string[] {
+  return (retries ?? []).map((event) => {
+    const cause = event.status > 0 ? `HTTP ${event.status}` : "网络错误";
+    const basis = event.delaySource === "retry-after" ? "按 Retry-After" : "指数退避";
+    return `同步已重试第 ${event.attempt} 次(${cause},${basis}等待 ${event.delayMs}ms):${event.reason}`;
+  });
 }
 
 function scopeType(options: CliOptions): SyncResult["scope"]["type"] {
@@ -502,6 +521,7 @@ ${FILTER_HELP}
   --dependency-jar <path>   显式依赖 jar 的绝对路径，可重复（传入即替换配置值）
   --dependency-max-jars <n> 依赖 jar 解析总数上限，默认 120；0 表示不做依赖解析
   --timeout-ms <ms>         Apifox 请求等待上限，默认 300000
+  --retry-count <n>         Apifox 请求失败后的重试次数，默认 2；0 表示完全关闭
   --openapi-version <ver>   OpenAPI info.version 显式值；缺省自动读取项目根 pom.xml 的 <version>，取不到时为 1.0.0
 ${HELP_FLAG}
   -v, --version             显示版本
@@ -566,10 +586,12 @@ ${COMMON_HELP}
   --update-folder           覆盖已存在接口时同步更新其目录（默认开启）
   --no-update-folder        保持已存在接口的原目录，不随 tag/rootFolderName 迁移
   --timeout-ms <ms>         等待上限，默认 300000；首次全量导入偏慢，可调大
+  --retry-count <n>         失败重试次数，默认 2（429/502/503/504、导入 403 互斥、瞬时网络错误）；0 关闭
 ${FILTER_HELP}
 ${HELP_FLAG}
 
 ${FILTER_NOTE}
+  --timeout-ms 只约束单次尝试；重试的退避等待（1s、3s）不计入该上限，总耗时另计。
   返回 REQUEST_TIMEOUT 表示本地已停止等待，服务端可能仍在导入：请先查询目标项目确认结果，不要立即重试。`;
     case "config":
       return `api2apifox config [options]

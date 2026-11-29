@@ -2,6 +2,8 @@ import {
   ApifoxClient,
   buildEndpointLinks,
   ENDPOINT_LINK_DRY_RUN_REASON,
+  ImportResult,
+  RetryEvent,
   SyncEndpointLink,
 } from "../apifox/client";
 import { ProjectAnalysisResult, ResolvedConfig, SyncResult } from "./types";
@@ -17,6 +19,8 @@ export interface EndpointLinks {
 export type SyncProjectResult = SyncResult & {
   endpoints: SyncEndpointLink[];
   endpointLinks: EndpointLinks;
+  /** 本次同步实际发生的重试;调用方转成 warnings,避免重试静默拖长耗时 */
+  retries?: RetryEvent[];
 };
 
 export interface SyncProjectRequest {
@@ -26,6 +30,11 @@ export interface SyncProjectRequest {
   dryRun?: boolean;
   scopeType?: SyncResult["scope"]["type"];
   signal?: AbortSignal;
+  /**
+   * 重试记录回调:成功与失败两条路径都会调用一次(失败时没有返回值可读)。
+   * CLI 靠它把重试写进信封的 warnings,避免重试静默拖长耗时。
+   */
+  onRetry?: (events: RetryEvent[]) => void;
 }
 
 export async function syncProject(request: SyncProjectRequest): Promise<SyncProjectResult> {
@@ -42,19 +51,35 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
   if (request.dryRun || !analyzed.endpoints.length) {
     return { ...base, ...endpointIndex(config, analyzed, [], base.dryRun) };
   }
-  const client = new ApifoxClient(config.apiBaseUrl, request.token, undefined, config.timeoutMs, request.signal);
-  const imported = await client.importOpenapi(config.projectId, JSON.stringify(analyzed.spec), {
-    targetSchemaFolderId: config.schemaFolderId > 0 ? config.schemaFolderId : undefined,
-    endpointOverwriteBehavior: config.endpointConflictBehavior,
-    schemaOverwriteBehavior: config.schemaConflictBehavior,
-    deleteUnmatchedResources: false,
-    updateFolderOfChangedEndpoint: config.updateFolderOfChangedEndpoint,
-  });
+  const client = new ApifoxClient(
+    config.apiBaseUrl,
+    request.token,
+    undefined,
+    config.timeoutMs,
+    request.signal,
+    { retryCount: config.retryCount }
+  );
+  let imported: ImportResult;
+  try {
+    imported = await client.importOpenapi(config.projectId, JSON.stringify(analyzed.spec), {
+      targetSchemaFolderId: config.schemaFolderId > 0 ? config.schemaFolderId : undefined,
+      endpointOverwriteBehavior: config.endpointConflictBehavior,
+      schemaOverwriteBehavior: config.schemaConflictBehavior,
+      deleteUnmatchedResources: false,
+      updateFolderOfChangedEndpoint: config.updateFolderOfChangedEndpoint,
+    });
+  } finally {
+    // 失败时也要回报:重试次数是「为什么慢了这么久」的唯一解释
+    if (client.retryEvents.length) {
+      request.onRetry?.(client.retryEvents);
+    }
+  }
   return {
     ...base,
     counters: imported.counters,
     errors: imported.errors,
     ...endpointIndex(config, analyzed, imported.endpoints ?? [], base.dryRun),
+    ...(client.retryEvents.length ? { retries: client.retryEvents } : {}),
   };
 }
 

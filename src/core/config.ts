@@ -28,6 +28,7 @@ interface FileConfig {
   dependencyJars?: unknown;
   maxDependencyJars?: unknown;
   timeoutMs?: unknown;
+  retryCount?: unknown;
   title?: unknown;
   $schema?: unknown;
 }
@@ -56,6 +57,7 @@ export interface ConfigOverrides {
   dependencyJars?: string[];
   maxDependencyJars?: number;
   timeoutMs?: number;
+  retryCount?: number;
   title?: string;
 }
 
@@ -121,6 +123,8 @@ export function resolveConfig(
     maxDependencyJars: 120,
     // OpenAPI 导入首次创建目录、接口和模型可能超过一分钟；CLI 默认等待五分钟。
     timeoutMs: 300_000,
+    // 429/5xx 与瞬时网络错误默认再试 2 次(1s、3s),0 完全关闭
+    retryCount: 2,
   };
 
   type SourceKey = keyof Omit<ResolvedConfig, "projectRoot" | "title">;
@@ -153,6 +157,7 @@ export function resolveConfig(
   applyFile(config, sources, "dependencyJars", stringArrayValue(fileConfig.dependencyJars, "dependencyJars", diagnostics), fileSource);
   applyFile(config, sources, "maxDependencyJars", numberValue(fileConfig.maxDependencyJars, "maxDependencyJars", diagnostics), fileSource);
   applyFile(config, sources, "timeoutMs", numberValue(fileConfig.timeoutMs, "timeoutMs", diagnostics), fileSource);
+  applyFile(config, sources, "retryCount", numberValue(fileConfig.retryCount, "retryCount", diagnostics), fileSource);
   applyFile(config, sources, "openapiInfoVersion", openapiInfoVersionValue(fileConfig.openapiInfoVersion, diagnostics), fileSource);
   if (typeof fileConfig.title === "string" && fileConfig.title.trim()) {
     config.title = fileConfig.title.trim();
@@ -226,6 +231,7 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "dependencyJars",
     "maxDependencyJars",
     "timeoutMs",
+    "retryCount",
     "token",
   ]);
   for (const key of Object.keys(config)) {
@@ -322,6 +328,10 @@ function validateResolvedConfig(config: ResolvedConfig, diagnostics: Diagnostic[
   }
   if (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0) {
     invalid("timeoutMs 必须是正数", diagnostics);
+  }
+  // 重试次数允许 0(完全关闭);负数与小数会静默改变重试语义,必须拒绝
+  if (!Number.isInteger(config.retryCount) || config.retryCount < 0) {
+    invalid("retryCount 必须是大于等于 0 的整数", diagnostics);
   }
   if (!Number.isInteger(config.maxDependencyJars) || config.maxDependencyJars < 0) {
     invalid("maxDependencyJars 必须是大于等于 0 的整数", diagnostics);

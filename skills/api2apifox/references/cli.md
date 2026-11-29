@@ -35,6 +35,7 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 | `--dependency-jar <path>` | 显式依赖 jar 的绝对路径，可重复（传入即替换配置值） |
 | `--dependency-max-jars <n>` | 依赖 jar 解析总数上限，默认 120；`0` 表示不做依赖解析 |
 | `--timeout-ms <ms>` | Apifox 请求等待上限，默认 300000 |
+| `--retry-count <n>` | 失败重试次数，默认 2；`0` 表示完全关闭 |
 | `--openapi-version <ver>` | OpenAPI `info.version` 显式值；缺省自动读取项目根 `pom.xml` 的 `<version>`（剔除 `-SNAPSHOT`），取不到则为 `1.0.0` |
 | `-h, --help` | 显示帮助 |
 | `-v, --version` | 显示版本 |
@@ -90,6 +91,7 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 | `--schema-conflict <策略>` | 数据模型冲突策略，取值同上 |
 | `--update-folder` | 覆盖已存在接口时同步更新其目录（默认开启） |
 | `--no-update-folder` | 保持已存在接口的原目录，不随 tag/rootFolderName 迁移 |
+| `--retry-count <n>` | 失败重试次数，默认 2；`0` 关闭 |
 
 ```bash
 api2apifox sync --project . --project-id 123456 --dry-run --format json
@@ -126,7 +128,8 @@ api2apifox config --project . --format json
     "enabled": true,
     "enumFieldDoc": false
   },
-  "timeoutMs": 300000
+  "timeoutMs": 300000,
+  "retryCount": 2
 }
 ```
 
@@ -175,6 +178,16 @@ api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**
 - 非交互环境必须显式 `--yes`；没有 `--yes` 会快速失败（`CONFIRMATION_REQUIRED`），不会挂起等待输入。
 - Token 只走环境变量或一次性参数，不写入配置文件、不写入日志。
 - `REQUEST_TIMEOUT` 只代表本地停止等待，Apifox 服务端可能仍在导入；**不要立即重试**，先查询目标项目确认结果。首次全量导入可能超过 1 分钟，可用 `--timeout-ms` 调大。
+
+## 自动重试与退避
+
+429 限流、502/503/504 网关错误、连接建立阶段的瞬时网络错误默认再试 2 次（指数退避 1s、3s）；响应头 `Retry-After` 优先于退避。导入接口的 `403`（「他人正在导入」互斥冲突）只额外重试一次。
+
+- `--retry-count <n>` / 配置键 `retryCount`：默认 2，`0` 完全关闭；必须是大于等于 0 的整数。
+- 只在可安全重放的失败上重试：请求体尚未发出的失败，以及 `GET`/`HEAD` 这类幂等请求的连接中途断开。`import-openapi` 的连接中途断开、读体失败与超时**不重放**（服务端可能已收到导入包）。
+- `--timeout-ms` 只约束单次尝试；退避等待不计入，总耗时另计。
+- 每次重试写入 JSON 信封 `warnings`（失败信封同样带上），包含等待时长与依据。
+- `401`/`404`/参数错误、`500`、业务码非 0 等确定性失败不重试；取消（SIGINT）时不重试，立即以退出码 130 返回。
 
 ## JSON 信封
 

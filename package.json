@@ -493,6 +493,12 @@
           "minimum": 0,
           "description": "依赖 jar 解析总数上限(直接 + 传递依赖)。超出部分按依赖距离从远到近丢弃并提示;0 表示不做依赖解析。"
         },
+        "apifoxHelper.retryCount": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "description": "Apifox 请求失败后的重试次数(默认 2,0 表示关闭)。仅对 429/502/503/504、导入接口的 403「他人正在导入」互斥冲突与瞬时网络错误生效;超时上限仍只约束单次请求,退避等待(1s、3s)另计。"
+        },
         "apifoxHelper.baseUrl": {
           "type": "string",
           "default": "http://localhost:8080",

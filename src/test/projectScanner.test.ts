@@ -37,6 +37,7 @@ function config(root: string, overrides: Partial<ResolvedConfig> = {}): Resolved
     dependencyJars: [],
     maxDependencyJars: 120,
     timeoutMs: 5_000,
+    retryCount: 2,
     ...overrides,
   };
 }
