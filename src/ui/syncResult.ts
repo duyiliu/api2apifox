@@ -17,6 +17,8 @@ export interface SyncSummaryRow {
   created: number;
   updated: number;
   ignored: number;
+  /** ignored 的展示别名（“未变化/跳过”）；与 ignored 同值，展示层用更贴近语义的词 */
+  unchanged: number;
   failed: number;
   total: number;
 }
@@ -123,7 +125,7 @@ function toSummaryRows(counters: ImportCounters): SyncSummaryRow[] {
     if (total === 0 && base !== "endpoint" && base !== "schema") {
       continue;
     }
-    rows.push({ category, created, updated, ignored, failed, total });
+    rows.push({ category, created, updated, ignored, unchanged: ignored, failed, total });
   }
   return rows;
 }

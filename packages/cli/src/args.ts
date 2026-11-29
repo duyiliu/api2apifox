@@ -15,6 +15,10 @@ export interface CliOptions {
   quiet: boolean;
   files: string[];
   endpoints: string[];
+  /** 按业务模块/Tag 收敛范围：匹配 @Api(tags)/@Tag(name) 或 x-apifox-folder 目录名，可重复 */
+  tags: string[];
+  /** 按 OpenAPI path 前缀收敛范围，可重复 */
+  pathPrefixes: string[];
   output?: string;
   stdout: boolean;
   force: boolean;
@@ -58,6 +62,8 @@ const argumentOptions = {
   quiet: { type: "boolean", default: false },
   file: { type: "string", multiple: true, default: [] },
   endpoint: { type: "string", multiple: true, default: [] },
+  tag: { type: "string", multiple: true, default: [] },
+  "path-prefix": { type: "string", multiple: true, default: [] },
   output: { type: "string", short: "o" },
   stdout: { type: "boolean", default: false },
   force: { type: "boolean", default: false },
@@ -124,6 +130,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     quiet: parsed.values.quiet ?? false,
     files: parsed.values.file ?? [],
     endpoints: parsed.values.endpoint ?? [],
+    tags: parseNonEmptyList(parsed.values.tag ?? [], "--tag"),
+    pathPrefixes: parseNonEmptyList(parsed.values["path-prefix"] ?? [], "--path-prefix"),
     output: parsed.values.output,
     stdout: parsed.values.stdout ?? false,
     force: parsed.values.force ?? false,
@@ -197,6 +205,15 @@ function hasOption(args: string[], name: string): boolean {
 
 function isCommand(value: string): value is CommandName {
   return value === "scan" || value === "export" || value === "sync" || value === "config";
+}
+
+/** --tag / --path-prefix 只取非空白值；全空视为参数错误而不是「筛不到」 */
+function parseNonEmptyList(raw: string[], option: string): string[] {
+  const values = raw.map((item) => item.trim()).filter(Boolean);
+  if (raw.length && !values.length) {
+    throw new CliError("INVALID_ARGUMENT", `${option} 不能为空`, 2);
+  }
+  return values;
 }
 
 function parsePositiveInteger(raw: string, option: string): number {

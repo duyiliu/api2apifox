@@ -68,7 +68,7 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
 
 ## 同步结果报告页
 
-`sync` 真正写入 Apifox 后（含部分失败），会自动生成一份自包含 HTML 报告并用系统默认浏览器打开，与 VS Code 扩展的同步结果面板同源：汇总计数（新增/更新/忽略/失败）、错误与警告、可排序可过滤的接口清单，支持一键复制 TSV / Markdown。
+`sync` 真正写入 Apifox 后（含部分失败），会自动生成一份自包含 HTML 报告并用系统默认浏览器打开，与 VS Code 扩展的同步结果面板同源：汇总计数（新增/更新/未变化/失败，原始 `ignored` 计数在数据载荷中原样保留）、错误与警告、可排序可过滤的接口清单，支持一键复制 TSV / Markdown；本次无变化时主标题显示「本次无变更」。
 
 - 报告文件写入系统临时目录 `api2apifox-sync-report-<projectId>.html`，重复同步原地覆盖；路径也会出现在 text 输出与 JSON 信封的 `result.reportPath`（部分失败时在 `error.details.reportPath`）
 - `--no-report` 可关闭弹出；无头/受限环境自动打开失败时仅在 stderr 提示路径，不影响退出码
@@ -84,13 +84,25 @@ api2apifox scan --include "**/cli-smoke/**/*.java" --exclude "**/target/**"
 
 - `--file <path>`：只保留该源文件里的接口，相对项目根或绝对路径均可，可重复
 - `--endpoint "METHOD PATH"`：只保留该接口（方法大写，路径与 OpenAPI 一致），可重复
+- `--tag <名称>`：只保留该业务模块/Tag 的接口（命中 `@Api(tags)`/`@Tag(name)` 归属名或 `x-apifox-folder` 目录名；配置 `rootFolderName` 时完整目录名与末段都命中），可重复
+- `--path-prefix <前缀>`：只保留 OpenAPI path 以该前缀开头的接口（按 `/` 段边界匹配，`/api/v1/users` 命中 `/api/v1/users/{id}`，不命中 `/api/v1/user-details`），可重复
 - `--include <glob>` / `--exclude <glob>`：扫描阶段的包含/排除 glob，可重复
 - `--dependency-repo <dir>` / `--dependency-jar <path>`：补充本地 Maven 仓库目录或显式依赖 jar，可重复
 
 两点容易踩坑：
 
 1. `--include` / `--exclude` **不是追加，而是整体替换**默认列表。只想额外加一条时要把默认值写全：默认 include 为 `**/src/main/java/**/*.java`，默认 exclude 为 `**/target/**`、`**/build/**`、`**/src/test/**`、`**/sample/**`、`**/.*/**`。
-2. `--file` / `--endpoint` 是**解析后过滤**，不会减少扫描量；文件多、想加快速度请用 `--include` / `--exclude` 收敛扫描范围。
+2. `--file` / `--endpoint` / `--tag` / `--path-prefix` 是**解析后过滤**，不会减少扫描量；文件多、想加快速度请用 `--include` / `--exclude` 收敛扫描范围。四种过滤可同时使用，命中条件为「交集」。
+
+`--tag` / `--path-prefix` 的典型用途是**按业务模块收敛 sync 范围**：多模块项目只改了一个模块时，全量 `sync` 会把其它模块的接口与数据模型全部计为「未变化」，报告主结果容易被误读。定向同步只发送该范围的接口及其引用模型：
+
+```bash
+api2apifox scan   --tag "订单管理" --format json          # 预检范围
+api2apifox sync   --tag "订单管理" --dry-run --format json # result.scope 与 scan 一致
+api2apifox sync   --tag "订单管理" --yes                   # 只同步该 Tag 的接口与引用模型
+```
+
+`scan` / `export` / `sync` 的 JSON 结果都在 `result.scope` 中返回实际范围（`type` 为 `tag` / `path` / `selection`，`filters[]` 记录生效的筛选）；`scan` 的 `scope.endpointCount` 与 `sync --dry-run` 一致。同步报告里 Apifox 返回的 `ignored` 计数原样保留（数据载荷不篡改），展示层呈现为「未变化」；本次无变化时主标题显示「本次无变更」而不是未变化总数。
 
 ## 基线比对（CI 破坏性变更检测）
 

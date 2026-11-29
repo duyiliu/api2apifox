@@ -140,3 +140,14 @@ test("M20:超长接口清单(200 条)完整进入数据载荷且不截断", () =
   // 每条接口都进入数据载荷(JSON 内 name 出现 200 次)
   assert.equal((html.match(/"name":"接口-/g) || []).length, 200);
 });
+
+test("M20#61:报告展示层把 ignored 呈现为「未变化」,主结果在无变更时显示「本次无变更」", () => {
+  // 列头/复制 TSV/复制 Markdown 的「忽略」统一改为「未变化」;原始字段名 ignored 保留在数据载荷里
+  const html = renderReportHtml(
+    sampleReport({ summary: [{ category: "接口", created: 0, updated: 0, ignored: 720, unchanged: 720, failed: 0, total: 720 }] })
+  );
+  assert.ok(html.includes(">未变化<"), "汇总表列头应为「未变化」");
+  assert.ok(html.includes("未变化\\t失败"), "TSV 复制头应为「未变化」");
+  assert.ok(html.includes("本次无变更"), "无变更时主标题应为「本次无变更」而不是 720");
+  assert.ok(html.includes('"ignored":720'), "数据载荷必须保留 Apifox 原始 ignored 计数");
+});

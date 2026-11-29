@@ -45,6 +45,8 @@ export interface SyncProjectRequest {
    */
   deletions?: DeletionPreview;
   scopeType?: SyncResult["scope"]["type"];
+  /** 范围筛选明细(--tag/--path-prefix/--file/--endpoint);写入 result.scope.filters */
+  scopeFilters?: SyncResult["scope"]["filters"];
   signal?: AbortSignal;
   /**
    * 重试记录回调:成功与失败两条路径都会调用一次(失败时没有返回值可读)。
@@ -59,7 +61,11 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
   const base: SyncProjectResult = {
     dryRun: request.dryRun ?? false,
     target: { projectId: config.projectId, apiBaseUrl: config.apiBaseUrl },
-    scope: { type: scopeType, endpointCount: analyzed.endpoints.length },
+    scope: {
+      type: scopeType,
+      endpointCount: analyzed.endpoints.length,
+      ...(request.scopeFilters?.length ? { filters: request.scopeFilters } : {}),
+    },
     counters: {},
     errors: [],
     endpoints: [],

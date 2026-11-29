@@ -97,8 +97,10 @@ export interface SyncResult {
     apiBaseUrl: string;
   };
   scope: {
-    type: "workspace" | "file" | "endpoint" | "selection";
+    type: "workspace" | "file" | "endpoint" | "tag" | "path" | "selection";
     endpointCount: number;
+    /** 实际生效的范围筛选(scan/export/sync --dry-run 口径一致);无筛选时不出现 */
+    filters?: { kind: "tag" | "path" | "file" | "endpoint"; value: string }[];
   };
   counters: Record<string, number>;
   errors: { message?: string; code?: string }[];
