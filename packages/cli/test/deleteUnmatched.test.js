@@ -188,6 +188,89 @@ test("CLI 范围守卫：--endpoint 局部同步即使带 --delete-unmatched-res
   }
 });
 
+test("CLI 范围守卫：--include 收窄扫描即使带 --delete-unmatched-resources 也不删除", async () => {
+  const mock = await startMock();
+  try {
+    const result = await run(
+      syncArgs(mock.baseUrl, [
+        "--include", "**/OrderController.java",
+        "--delete-unmatched-resources",
+      ]),
+      { API2APIFOX_TOKEN: "t", API2APIFOX_API_BASE_URL: mock.baseUrl }
+    );
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    // 只覆盖一个 Controller 时，Apifox 会认为其余 18 个接口「未匹配」并删掉：
+    // 守卫必须拦住，既不预览远端也不在导入时打开删除。
+    assert.equal(mock.captured.length, 1, "扫描范围收窄时不应拉取远端快照");
+    assert.equal(mock.captured[0].url, "/v1/projects/4242/import-openapi");
+    assert.equal(mock.captured[0].body.options.deleteUnmatchedResources, false);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.result.scope.type, "workspace");
+    assert.ok(payload.result.scope.endpointCount > 0 && payload.result.scope.endpointCount < 25);
+    assert.equal(payload.result.deletions, undefined);
+    assert.match(payload.warnings.join("\n"), /include\/exclude/);
+    assert.match(result.stderr, /include\/exclude/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("CLI 范围守卫：--exclude 收窄扫描即使带 --delete-unmatched-resources 也不删除", async () => {
+  const mock = await startMock();
+  try {
+    const result = await run(
+      syncArgs(mock.baseUrl, [
+        "--exclude", "**/target/**",
+        "--exclude", "**/build/**",
+        "--exclude", "**/src/test/**",
+        "--exclude", "**/sample/**",
+        "--exclude", "**/.*/**",
+        "--exclude", "**/UserController.java",
+        "--delete-unmatched-resources",
+      ]),
+      { API2APIFOX_TOKEN: "t", API2APIFOX_API_BASE_URL: mock.baseUrl }
+    );
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(mock.captured.length, 1, "扫描范围收窄时不应拉取远端快照");
+    assert.equal(mock.captured[0].body.options.deleteUnmatchedResources, false);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.result.deletions, undefined);
+    assert.match(payload.warnings.join("\n"), /include\/exclude/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("CLI 范围守卫：配置文件里的 include 收窄同样关闭删除", async () => {
+  const mock = await startMock();
+  const os = require("node:os");
+  const fs = require("node:fs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "api2apifox-cli-scope-"));
+  fs.cpSync(SAMPLE, dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, ".api2apifox.json"),
+    JSON.stringify({
+      deleteUnmatchedResources: true,
+      include: ["**/UserController.java"],
+      exclude: ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"],
+    })
+  );
+  try {
+    const result = await run(
+      ["sync", "--project", dir, "--project-id", "4242", "--yes", "--no-report", "--format", "json"],
+      { API2APIFOX_TOKEN: "t", API2APIFOX_API_BASE_URL: mock.baseUrl }
+    );
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(mock.captured.length, 1, "配置收窄扫描时也不应拉取远端快照");
+    assert.equal(mock.captured[0].body.options.deleteUnmatchedResources, false);
+    assert.equal(JSON.parse(result.stdout).result.deletions, undefined);
+    assert.match(result.stderr, /include\/exclude/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    await mock.close();
+  }
+});
+
 test("CLI 非交互环境开启删除但没有 --yes：exit 2，绝不导入", async () => {
   const mock = await startMock();
   try {

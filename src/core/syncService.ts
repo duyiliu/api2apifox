@@ -8,6 +8,7 @@ import {
 } from "../apifox/client";
 import { ProjectAnalysisResult, ResolvedConfig, SyncResult } from "./types";
 import { computeDeletionPreview, DeletionPreview } from "../openapi/deletionPreview";
+import { resolveDeletionScope } from "./deletionScope";
 
 /** 同步结果里的逐接口索引与链接口径（JSON 信封消费者据此判断该不该逐条引用） */
 export interface EndpointLinks {
@@ -67,7 +68,12 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
   if (request.dryRun || !analyzed.endpoints.length) {
     return { ...base, ...endpointIndex(config, analyzed, [], base.dryRun) };
   }
-  const deletion = resolveDeleteUnmatchedResources(request, config, scopeType);
+  const deletion = resolveDeletionScope({
+    requested: request.deleteUnmatchedResources ?? config.deleteUnmatchedResources,
+    scopeType,
+    include: config.include,
+    exclude: config.exclude,
+  });
   // 预览必须在导入之前算:导入一旦带上 deleteUnmatchedResources,远端就已经删完了,
   // 之后再导出快照只会得到「什么都没删」的假象。
   const deletions = deletion.enabled
@@ -105,33 +111,6 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
     ...(deletions ? { deletions } : {}),
     ...(deletion.notice ? { notices: [deletion.notice] } : {}),
   };
-}
-
-/**
- * 删除传播的范围守卫。
- *
- * deleteUnmatchedResources 按「项目里没有匹配」判定,与本次同步范围无关:
- * 用 --file / --endpoint / 勾选子集去同步时打开它,会把这次没选中的接口全部删掉。
- * 因此只允许在「整个工作区」全量同步时生效,其余范围显式关闭并留下说明。
- */
-function resolveDeleteUnmatchedResources(
-  request: SyncProjectRequest,
-  config: ResolvedConfig,
-  scopeType: SyncResult["scope"]["type"]
-): { enabled: boolean; notice?: string } {
-  const requested = request.deleteUnmatchedResources ?? config.deleteUnmatchedResources;
-  if (!requested) {
-    return { enabled: false };
-  }
-  if (scopeType !== "workspace") {
-    return {
-      enabled: false,
-      notice:
-        `删除传播只在「整个工作区」全量同步时生效,本次范围为 ${scopeType},` +
-        "已自动关闭删除,未删除任何接口或数据模型",
-    };
-  }
-  return { enabled: true };
 }
 
 /**

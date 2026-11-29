@@ -6,6 +6,7 @@ import { analyzeProject } from "../../../src/core/projectAnalyzer";
 import { ConfigOverrides, resolveConfig } from "../../../src/core/config";
 import { EndpointSummary, ProjectAnalysisResult, ResolvedConfigResult, SyncResult } from "../../../src/core/types";
 import { hasImportFailures, previewDeletions, syncProject } from "../../../src/core/syncService";
+import { resolveDeletionScope } from "../../../src/core/deletionScope";
 import { deletionPreviewLines, deletionPreviewSummary } from "../../../src/ui/syncPreflight";
 import { DeletionPreview } from "../../../src/openapi/deletionPreview";
 import { CliOptions, parseCliArgs } from "./args";
@@ -106,12 +107,20 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
         }
         validateSyncConfig(resolved, options);
         const scope = scopeType(options);
-        // 删除传播只在「整个工作区」全量同步时生效:子集同步打开它会删掉没选中的接口
-        const deleting = (options.deleteUnmatchedResources ?? resolved.config.deleteUnmatchedResources) && scope === "workspace";
-        const deletionNotice =
-          (options.deleteUnmatchedResources ?? resolved.config.deleteUnmatchedResources) && scope !== "workspace"
-            ? `删除传播只在「整个工作区」全量同步时生效,本次范围为 ${scope},已自动关闭删除,未删除任何接口或数据模型`
-            : undefined;
+        // 删除传播只在「整个工作区 + 默认扫描范围」时生效:子集同步或 --include/--exclude
+        // 收窄扫描都会让 Apifox 把范围外仍存在的接口当成未匹配删除,必须显式关闭。
+        const deletionScope = resolveDeletionScope({
+          requested: options.deleteUnmatchedResources ?? resolved.config.deleteUnmatchedResources,
+          scopeType: scope,
+          include: resolved.config.include,
+          exclude: resolved.config.exclude,
+        });
+        const deleting = deletionScope.enabled;
+        const deletionNotice = deletionScope.notice;
+        // 开关被守卫关掉必须让人看见:否则「配置开着却没删」会被误读成功能失效
+        if (deletionNotice) {
+          process.stderr.write(`api2apifox: ${deletionNotice}\n`);
+        }
         let deletions: DeletionPreview | undefined;
         // dry-run 承诺「不联网」:不预览、不导入
         if (deleting && !options.dryRun) {
@@ -644,8 +653,9 @@ ${HELP_FLAG}
 ${FILTER_NOTE}
   --timeout-ms 只约束单次尝试；重试的退避等待（1s、3s）不计入该上限，总耗时另计。
   --delete-unmatched-resources 是破坏性操作：同步前会先拉取 Apifox 现有接口与模型，把将被删除的清单
-  打印到 stderr 并要求确认；远端拉不到时直接失败。它只在「整个工作区」全量同步时生效，
-  --file / --endpoint 等局部同步会自动关闭删除。对应配置键 deleteUnmatchedResources（默认 false）。
+  打印到 stderr 并要求确认；远端拉不到时直接失败。它只在「整个工作区 + 默认扫描范围」时生效，
+  --file / --endpoint 等局部同步、以及用 --include / --exclude 收窄扫描范围的同步都会自动关闭删除。
+  对应配置键 deleteUnmatchedResources（默认 false）。
   返回 REQUEST_TIMEOUT 表示本地已停止等待，服务端可能仍在导入：请先查询目标项目确认结果，不要立即重试。`;
     case "config":
       return `api2apifox config [options]

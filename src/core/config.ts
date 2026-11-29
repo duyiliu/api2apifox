@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ConfigSource, ConflictBehavior, Diagnostic, ResolvedConfig, ResolvedConfigResult } from "./types";
+import { DEFAULT_SCAN_EXCLUDE, DEFAULT_SCAN_INCLUDE } from "./deletionScope";
 
-const DEFAULT_INCLUDE = ["**/src/main/java/**/*.java"];
-const DEFAULT_EXCLUDE = ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"];
+// 默认扫描范围只有一处定义:删除传播的范围守卫要拿它判断「是否被 include/exclude 收窄」
+const DEFAULT_INCLUDE = DEFAULT_SCAN_INCLUDE;
+const DEFAULT_EXCLUDE = DEFAULT_SCAN_EXCLUDE;
 const CONFLICT_BEHAVIORS: ConflictBehavior[] = ["OVERWRITE_EXISTING", "AUTO_MERGE", "KEEP_EXISTING", "CREATE_NEW"];
 
 interface FileConfig {

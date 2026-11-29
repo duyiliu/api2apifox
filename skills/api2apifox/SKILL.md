@@ -50,7 +50,7 @@ sync 发给 Apifox 的是**当前筛选范围的 OpenAPI 导入包**（Apifox �
 - **单文件同步**：`--file <path>` 后，导入包含该文件里全部接口；同文件的其他无关接口不在包内。
 - **全量同步**（不带筛选）：导入包含当前代码的全部接口和数据模型；Apifox 里同名接口按 `endpointConflictBehavior` 处理（默认 `OVERWRITE_EXISTING` 覆盖），同名模型按 `schemaConflictBehavior`。
 - **默认只增改、不删除**：`deleteUnmatchedResources` 默认 `false`——代码里已删掉、但 Apifox 还存在的接口/模型**不会**被同步删除。
-- **镜像同步（破坏性）**：显式传 `--delete-unmatched-resources`（或配置键 `deleteUnmatchedResources: true`）后，Apifox 会删除「项目中已存在、但本次导入包里没有」的**接口和数据模型**。执行前 CLI 会先只读导出远端清单，把将被删除的条目打印到 stderr，并要求确认；远端取不到时直接失败，不会带着未知删除范围去执行。**只在「整个工作区」全量同步时生效**：`--file` / `--endpoint` 等局部同步会自动关闭删除，否则会删掉这次没选中的接口。
+- **镜像同步（破坏性）**：显式传 `--delete-unmatched-resources`（或配置键 `deleteUnmatchedResources: true`）后，Apifox 会删除「项目中已存在、但本次导入包里没有」的**接口和数据模型**。执行前 CLI 会先只读导出远端清单，把将被删除的条目打印到 stderr，并要求确认；远端取不到时直接失败，不会带着未知删除范围去执行。**只在「整个工作区 + 默认扫描范围」时生效**：`--file` / `--endpoint` 等局部同步，以及用 `--include` / `--exclude` 收窄扫描范围的同步都会自动关闭删除，否则会删掉这次没覆盖到的接口与模型。
 
 数量对账：写入量就是 dry-run 信封里的 `result.scope.endpointCount`，与 `scan` 看到的预期接口数一致才动手；导入完成后 `result.counters` 里是 Apifox 侧实际 created/updated/failed 计数，退出码 6 表示存在失败项（失败清单在失败信封 `error.details`）。
 

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { DEFAULT_SCAN_EXCLUDE, DEFAULT_SCAN_INCLUDE } from "../core/deletionScope";
 
 export interface ApifoxSettings {
   projectId: number;
@@ -58,8 +59,9 @@ export function getSettings(): ApifoxSettings {
     apiBaseUrl: cfg.get<string>("apiBaseUrl", "https://api.apifox.com"),
     endpointConflictBehavior: cfg.get<string>("endpointConflictBehavior", "OVERWRITE_EXISTING"),
     schemaConflictBehavior: cfg.get<string>("schemaConflictBehavior", "OVERWRITE_EXISTING"),
-    include: cfg.get<string[]>("include", ["**/src/main/java/**/*.java"]),
-    exclude: cfg.get<string[]>("exclude", ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"]),
+    // 默认值与删除传播的范围守卫同源:各自写一份会让「默认范围」的定义悄悄分叉
+    include: cfg.get<string[]>("include", [...DEFAULT_SCAN_INCLUDE]),
+    exclude: cfg.get<string[]>("exclude", [...DEFAULT_SCAN_EXCLUDE]),
     exportPath: cfg.get<string>("exportPath", "openapi.gen.json"),
     pageTypeStyle: cfg.get<"mybatis-plus" | "spring-data">("pageTypeStyle", "mybatis-plus"),
     folderNameSource: cfg.get<"tag" | "controller">("folderNameSource", "tag"),

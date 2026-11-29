@@ -20,6 +20,7 @@ import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDepende
 import { createGitEntryProbe, findNestedCheckoutRoot, isInHiddenDirectory, isSkippedCheckout } from "./java/scanScope";
 import { buildSyncPreflightDetail, deletionPreviewSummary, syncTargetLabel } from "./ui/syncPreflight";
 import { computeDeletionPreview, DeletionPreview } from "./openapi/deletionPreview";
+import { resolveDeletionScope } from "./core/deletionScope";
 import { buildSyncReport, projectWebUrl } from "./ui/syncResult";
 
 const cache = new AnalyzeCache();
@@ -441,7 +442,19 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         const settings = getSettings();
-        const deleting = settings.deleteUnmatchedResources === true && options.workspaceScope === true;
+        // 与 CLI 共用同一个守卫:--include/--exclude 类扫描收窄同样会放行删除的范围外接口。
+        const deletionScope = resolveDeletionScope({
+          requested: settings.deleteUnmatchedResources === true,
+          scopeType: options.workspaceScope === true ? "workspace" : "selection",
+          scopeLabel: options.scopeLabel,
+          include: settings.include,
+          exclude: settings.exclude,
+        });
+        const deleting = deletionScope.enabled;
+        // 关掉了删除就必须让人知道,否则「配置开着但没删」会被误读成功能失效。
+        if (deletionScope.notice) {
+          vscode.window.showWarningMessage(`api2apifox:${deletionScope.notice}`);
+        }
         // 删除传播是破坏性操作:先拉远端快照算出「会删掉什么」,再让用户对着清单确认。
         // 拉不到远端时直接失败,不能带着「未知删除范围」去执行。
         let deletions: DeletionPreview | undefined;

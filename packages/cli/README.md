@@ -63,7 +63,7 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
 - 开关：`--delete-unmatched-resources` / `--keep-unmatched-resources`（互斥），或配置键 `deleteUnmatchedResources`（默认 `false`）。
 - 执行前会先 `export-openapi` 只读导出远端快照，把将被删除的接口与模型清单打印到 **stderr**，并要求交互确认（非交互环境必须 `--yes`）。远端拉取失败时直接以退出码 5 失败，不会带着未知删除范围去导入。
 - 预览结果同时出现在 JSON 信封的 `result.deletions`（`endpoints[]` / `schemas[]` / `hasDeletions`）。
-- **只在「整个工作区」全量同步时生效**：`--file` / `--endpoint` 等局部同步会自动关闭删除（`warnings` 里会说明），否则会删掉这次没选中的接口。
+- **只在「整个工作区 + 默认扫描范围」时生效**：`--file` / `--endpoint` 等局部同步，以及用 `--include` / `--exclude` 收窄了扫描范围的同步，都会自动关闭删除（`warnings` 与 stderr 里会说明），否则会删掉这次没覆盖到的接口与模型。
 - `--dry-run` 仍然完全不联网：不预览、不导入。
 
 ## 同步结果报告页

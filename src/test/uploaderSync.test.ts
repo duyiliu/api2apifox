@@ -90,6 +90,28 @@ test("extension: deleteUnmatchedResources 配置关闭时即使 workspaceScope �
   assert.equal(options.deleteUnmatchedResources, false);
 });
 
+test("extension: 扫描范围被 include 收窄时 workspaceScope 也不删除", async () => {
+  let options: any;
+  const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
+  const settings = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING", updateFolderOfChangedEndpoint: true, deleteUnmatchedResources: true, include: ["**/OrderController.java"], exclude: ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"]};
+  const outcome = await syncToApifox(client, settings, {spec: {}, endpoints: [{}], warnings: []}, {workspaceScope: true});
+  assert.equal(options.deleteUnmatchedResources, false, "收窄后的包同步不能删掉范围外的远端接口");
+  assert.equal(outcome.deleteUnmatchedResources, undefined);
+});
+
+test("extension: 额外 exclude 收窄同样关闭删除，默认 include/exclude 仍可删除", async () => {
+  let options: any;
+  const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
+  const base = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING", updateFolderOfChangedEndpoint: true, deleteUnmatchedResources: true, include: ["**/src/main/java/**/*.java"]};
+  const analyzed = {spec: {}, endpoints: [{}], warnings: []};
+
+  await syncToApifox(client, {...base, exclude: ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"]}, analyzed, {workspaceScope: true});
+  assert.equal(options.deleteUnmatchedResources, true);
+
+  await syncToApifox(client, {...base, exclude: ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**", "**/UserController.java"]}, analyzed, {workspaceScope: true});
+  assert.equal(options.deleteUnmatchedResources, false);
+});
+
 test("clearing a token deletes it and getToken returns undefined", async () => {
  const store = new Map<string,string>(); const secrets = {get: async (k: string) => store.get(k), store: async (k: string, v: string) => {store.set(k,v);}, delete: async (k: string) => {store.delete(k);}};
  await setToken(secrets, " token "); assert.equal(await getToken(secrets), "token"); await setToken(secrets, undefined); assert.equal(await getToken(secrets), undefined);

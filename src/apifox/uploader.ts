@@ -12,6 +12,7 @@ import {
 import { getToken, setToken } from "../config/secret";
 import { saveProjectId, ApifoxSettings } from "../config/settings";
 import { AnalyzeOutput } from "../pipeline";
+import { resolveDeletionScope } from "../core/deletionScope";
 
 export const TOKEN_HELP_URL = "https://apifox.com/help/settings/personal-access-token";
 
@@ -282,7 +283,15 @@ export async function syncToApifox(
   if (!endpoints.length) {
     return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [], retries: [] };
   }
-  const deleteUnmatchedResources = settings.deleteUnmatchedResources === true && options.workspaceScope === true;
+  // 与 CLI 共用同一个守卫:扫描范围被 apifoxHelper.include/exclude 收窄时,
+  // 虽然仍是「整个工作区」命令,实际只覆盖了部分源码,删除会连范围外的接口一起清掉。
+  const scopeGuard = resolveDeletionScope({
+    requested: settings.deleteUnmatchedResources === true,
+    scopeType: options.workspaceScope === true ? "workspace" : "selection",
+    include: settings.include,
+    exclude: settings.exclude,
+  });
+  const deleteUnmatchedResources = scopeGuard.enabled;
 
   const result = await vscode.window.withProgress(
     {

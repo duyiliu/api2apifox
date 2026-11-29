@@ -253,6 +253,68 @@ test("范围守卫：显式 scopeType=workspace 时才真正删除", async () =>
   }
 });
 
+test("范围守卫：workspace 但 include 被收窄（只扫一个 Controller）也不删除", async () => {
+  const mock = await startMock();
+  try {
+    const result = await syncProject({
+      config: config({
+        apiBaseUrl: mock.baseUrl,
+        deleteUnmatchedResources: true,
+        include: ["**/OrderController.java"],
+      }),
+      token: "t",
+      analyzed: analyzed(),
+      scopeType: "workspace",
+    });
+    assert.equal(mock.captured.length, 1, "扫描范围收窄时不应拉取远端快照");
+    assert.equal(mock.captured[0].body.options.deleteUnmatchedResources, false, "未选中范围内的远端接口不能被删");
+    assert.equal(result.deletions, undefined);
+    assert.equal(result.scope.type, "workspace");
+    assert.match(result.notices![0], /include\/exclude/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("范围守卫：workspace 但 exclude 额外排除文件也不删除", async () => {
+  const mock = await startMock();
+  try {
+    const result = await syncProject({
+      config: config({
+        apiBaseUrl: mock.baseUrl,
+        deleteUnmatchedResources: true,
+        exclude: ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**", "**/UserController.java"],
+      }),
+      token: "t",
+      analyzed: analyzed(),
+      scopeType: "workspace",
+    });
+    assert.equal(mock.captured.length, 1);
+    assert.equal(mock.captured[0].body.options.deleteUnmatchedResources, false);
+    assert.equal(result.deletions, undefined);
+    assert.match(result.notices![0], /include\/exclude/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("范围守卫：默认 include/exclude + workspace 仍然删除（收窄判定不能误伤全量）", async () => {
+  const mock = await startMock();
+  try {
+    const result = await syncProject({
+      config: config({ apiBaseUrl: mock.baseUrl, deleteUnmatchedResources: true }),
+      token: "t",
+      analyzed: analyzed(),
+      scopeType: "workspace",
+    });
+    assert.equal(mock.captured[0].url, "/v1/projects/42/export-openapi");
+    assert.equal(mock.captured[1].body.options.deleteUnmatchedResources, true);
+    assert.equal(result.notices, undefined);
+  } finally {
+    await mock.close();
+  }
+});
+
 /* ---------------- 失败面 ---------------- */
 
 test("远端导出失败时同步直接失败：不带着「未知删除范围」去执行导入", async () => {
