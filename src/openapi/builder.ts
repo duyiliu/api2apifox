@@ -217,6 +217,10 @@ function buildOperation(
         // @RequestParam(defaultValue) 同样不能写成 $ref 的兄弟字段
         param.schema = withRefSiblings(param.schema as JsonSchema, { default: p.defaultValue });
       }
+      if (p.enumValue !== undefined) {
+        // 路由条件单值(params="name=value")保守标注 enum
+        param.schema = withRefSiblings(param.schema as JsonSchema, { enum: [p.enumValue] });
+      }
       return param;
     })
     .filter((x): x is Record<string, unknown> => x !== undefined);

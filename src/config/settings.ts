@@ -34,6 +34,11 @@ export interface ApifoxSettings {
   enumFieldDoc: boolean;
   /** 鉴权注解输出方式:description(默认) 写进接口描述尾部;extension 写入 x-permission/x-roles */
   securityDocMode: "description" | "extension";
+  /**
+   * 同 method+path 条件路由(@GetMapping(params=.../headers=...))被 dedupe 丢弃时的文档化方式:
+   * off(默认)仅告警;description 把条件写进保留端点描述;query 再把可解析条件提升为 required 参数。
+   */
+  conditionDocMode: "off" | "description" | "query";
   /** 额外的本地 Maven 仓库目录(自动发现 ~/.m2 之外再补充,如 D:/repository) */
   dependencyRepos: string[];
   /** 显式依赖 jar 路径(优先于仓库发现) */
@@ -73,6 +78,7 @@ export function getSettings(): ApifoxSettings {
     helperProperties: cfg.get<boolean>("helperProperties.enabled", true),
     enumFieldDoc: cfg.get<boolean>("helperProperties.enumFieldDoc", false),
     securityDocMode: cfg.get<"description" | "extension">("securityDocMode", "description"),
+    conditionDocMode: cfg.get<"off" | "description" | "query">("conditionDocMode", "off"),
     dependencyRepos: cfg.get<string[]>("dependencyRepos", []),
     dependencyJars: cfg.get<string[]>("dependencyJars", []),
     maxDependencyJars: cfg.get<number>("maxDependencyJars", 120),

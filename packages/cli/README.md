@@ -130,6 +130,7 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
   "pageTypeStyle": "mybatis-plus",
   "folderNameSource": "tag",
   "securityDocMode": "description",
+  "conditionDocMode": "off",
   "rootFolderName": "",
   "updateFolderOfChangedEndpoint": true,
   "deleteUnmatchedResources": false,
@@ -146,6 +147,8 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 > `deleteUnmatchedResources` 默认 `false`：只增改不删除。设为 `true` 后同步变为镜像，会删除 Apifox 中「本次导入包里没有」的接口与数据模型；仅在整个工作区全量同步时生效，执行前会先列出将删除的条目。
 >
 > `securityDocMode` 默认 `description`：接口鉴权注解（`@PreAuthorize`/`@SaCheckPermission`/`@Secured` 等，类级与方法级都列出、原文透传）追加到接口描述尾部；设为 `extension` 则改写为 OpenAPI 扩展字段 `x-permission`/`x-roles`。两种模式都不生成 `security`/`securitySchemes` 全局声明。
+>
+> `conditionDocMode` 默认 `off`：同 `method+path` 的 Spring 条件路由（`@GetMapping(params=.../headers=...)`）在 OpenAPI 里无法区分，会被去重只保留先声明的一条并产生告警；设为 `description` 会把被丢弃接口的条件写进保留接口的描述，`query` 再把可解析条件提升为必填 query/header 参数（单值 `name=value` 保守标注 `enum`）。也可用 `--condition-doc-mode` 或环境变量 `API2APIFOX_CONDITION_DOC_MODE` 覆盖。条件表达式一律原文透传，不做求值。
 
 > `$schema` 只用于编辑器补全与校验，可删掉这一行，不影响 CLI 运行。
 

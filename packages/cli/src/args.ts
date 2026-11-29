@@ -45,6 +45,8 @@ export interface CliOptions {
   deleteUnmatchedResources?: boolean;
   /** OpenAPI info.version 显式覆盖；undefined 表示沿用配置文件/pom.xml/默认值 */
   openapiInfoVersion?: string;
+  /** 同 method+path 条件路由(params/headers)被 dedupe 丢弃时的文档化方式 */
+  conditionDocMode?: "off" | "description" | "query";
 }
 
 const conflictBehaviors: ConflictBehavior[] = ["OVERWRITE_EXISTING", "AUTO_MERGE", "KEEP_EXISTING", "CREATE_NEW"];
@@ -78,6 +80,7 @@ const argumentOptions = {
   "timeout-ms": { type: "string" },
   "retry-count": { type: "string" },
   "openapi-version": { type: "string" },
+  "condition-doc-mode": { type: "string" },
   "update-folder": { type: "boolean" },
   "no-update-folder": { type: "boolean" },
   "delete-unmatched-resources": { type: "boolean" },
@@ -150,6 +153,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         ? undefined
         : parseNonNegativeInteger(parsed.values["retry-count"], "--retry-count"),
     openapiInfoVersion: parseOpenapiVersion(parsed.values["openapi-version"]),
+    conditionDocMode: parseConditionDocMode(parsed.values["condition-doc-mode"]),
     updateFolderOfChangedEndpoint: parsed.values["no-update-folder"] ? false : parsed.values["update-folder"] ? true : undefined,
     deleteUnmatchedResources: parseDeleteUnmatchedResources(parsed.values),
   };
@@ -189,6 +193,16 @@ function parseOpenapiVersion(raw: string | undefined): string | undefined {
     throw new CliError("INVALID_ARGUMENT", "--openapi-version 不能为空", 2);
   }
   return raw.trim();
+}
+
+function parseConditionDocMode(raw: string | undefined): "off" | "description" | "query" | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!["off", "description", "query"].includes(raw)) {
+    throw new CliError("INVALID_ARGUMENT", `--condition-doc-mode 的值无效:${raw}(支持 off|description|query)`, 2);
+  }
+  return raw as "off" | "description" | "query";
 }
 
 function hasOption(args: string[], name: string): boolean {

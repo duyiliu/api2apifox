@@ -427,6 +427,7 @@ function configOverrides(options: CliOptions): ConfigOverrides {
     updateFolderOfChangedEndpoint: options.updateFolderOfChangedEndpoint,
     deleteUnmatchedResources: options.deleteUnmatchedResources,
     openapiInfoVersion: options.openapiInfoVersion,
+    conditionDocMode: options.conditionDocMode,
   };
 }
 
@@ -641,6 +642,7 @@ ${COMMON_HELP}
   --token <token>           Apifox 访问令牌，推荐改用 API2APIFOX_TOKEN 环境变量
   --endpoint-conflict <模式> 接口冲突处理：OVERWRITE_EXISTING | AUTO_MERGE | KEEP_EXISTING | CREATE_NEW
   --schema-conflict <模式>   数据模型冲突处理：取值同上
+  --condition-doc-mode <模式> 同 method+path 条件路由(params/headers)被去重丢弃时的文档化：off | description | query
   --update-folder           覆盖已存在接口时同步更新其目录（默认开启）
   --no-update-folder        保持已存在接口的原目录，不随 tag/rootFolderName 迁移
   --delete-unmatched-resources  镜像同步：删除 Apifox 中「本次导入数据里不存在」的接口与数据模型

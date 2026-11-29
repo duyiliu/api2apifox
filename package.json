@@ -476,6 +476,12 @@
           "default": "description",
           "description": "接口鉴权注解(@PreAuthorize/@SaCheckPermission/@Secured 等)的输出方式:description 追加到接口描述尾部;extension 写入 OpenAPI 扩展字段 x-permission/x-roles。"
         },
+        "apifoxHelper.conditionDocMode": {
+          "type": "string",
+          "enum": ["off", "description", "query"],
+          "default": "off",
+          "description": "同 method+path 的 Spring 条件路由(@GetMapping(params=.../headers=...))被去重丢弃时的文档化方式:off 仅告警;description 把条件写进保留接口的描述;query 再把可解析条件提升为必填 query/header 参数(单值条件标注 enum)。"
+        },
 "apifoxHelper.dependencyRepos": {
           "type": "array",
           "items": {

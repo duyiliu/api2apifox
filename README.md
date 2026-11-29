@@ -231,6 +231,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | `apifoxHelper.helperProperties.enabled` | `true` | 是否识别工作区 `.apifox-helper.properties` 规则 |
 | `apifoxHelper.helperProperties.enumFieldDoc` | `false` | 枚举字段自动在描述后追加「(枚举类:类名)」 |
 | `apifoxHelper.securityDocMode` | `description` | 接口鉴权注解(`@PreAuthorize`/`@SaCheckPermission`/`@Secured` 等)的输出方式:`description` 在接口描述尾部追加「鉴权要求」小节;`extension` 写入 OpenAPI 扩展字段 `x-permission`/`x-roles`。表达式/权限串原文透传,不生成 `security`/`securitySchemes` 全局声明 |
+| `apifoxHelper.conditionDocMode` | `off` | 同 method+path 的 Spring 条件路由(`@GetMapping(params=.../headers=...)`)被去重丢弃时的文档化方式:`off` 仅产生告警;`description` 把被丢弃接口的条件写进保留接口的描述;`query` 再把可解析条件提升为必填 query/header 参数(单值 `name=value` 条件保守标注 `enum`)。条件表达式一律原文透传,不做求值 |
 | `apifoxHelper.dependencyRepos` | `[]` | 可选兜底:额外本地 Maven 仓库目录(默认已自动发现 JetBrains MAVEN_REPOSITORY/IDEA 索引/`~/.m2`) |
 | `apifoxHelper.enableCodeLens` | `true` | 是否在 Java Controller 方法上方显示「同步此接口」快捷按钮 |
 | `apifoxHelper.dependencyJars` | `[]` | 显式依赖 jar 绝对路径(优先于仓库发现) |
