@@ -12,6 +12,10 @@ export interface AnalyzeProjectRequest {
   config: ResolvedConfig;
   files?: string[];
   endpoints?: string[];
+  /** 按业务模块/Tag 收敛:匹配 @Api(tags)/@Tag(name) 归属 tag 或 x-apifox-folder 目录名(含根目录前缀的末段也算命中) */
+  tags?: string[];
+  /** 按 OpenAPI path 前缀收敛:命中 /prefix 或 /prefix/... 边界,可多个取并集 */
+  pathPrefixes?: string[];
   signal?: AbortSignal;
 }
 
@@ -42,11 +46,24 @@ export async function analyzeProject(request: AnalyzeProjectRequest): Promise<Pr
     config.applySpringPathPrefix === false ? undefined : await discoverSpringPathPrefixes([config.projectRoot], signal);
   const fileSelectors = normalizeFiles(request.files ?? [], config.projectRoot);
   const endpointSelectors = new Set((request.endpoints ?? []).map(normalizeEndpointSelector));
-  const hasFilter = fileSelectors.size > 0 || endpointSelectors.size > 0;
+  const tagSelectors = (request.tags ?? []).map((item) => item.trim()).filter(Boolean);
+  const pathPrefixSelectors = (request.pathPrefixes ?? []).map((item) => normalizePathPrefix(item));
+  const hasFilter =
+    fileSelectors.size > 0 || endpointSelectors.size > 0 || tagSelectors.length > 0 || pathPrefixSelectors.length > 0;
   const folderOf = (endpoint: EndpointInfo): string => {
     const key = config.folderNameSource === "controller" ? endpoint.controller : endpoint.tag;
     return config.rootFolderName.trim() ? `${config.rootFolderName.trim()}/${key}` : key;
   };
+  const tagSet = new Set(tagSelectors);
+  const tagMatches = (endpoint: EndpointInfo): boolean => {
+    if (tagSet.has(endpoint.tag)) {
+      return true;
+    }
+    const folder = folderOf(endpoint);
+    return tagSet.has(folder) || tagSet.has(folder.split("/").pop() ?? folder);
+  };
+  const pathPrefixMatches = (endpoint: EndpointInfo): boolean =>
+    pathPrefixSelectors.some((prefix) => !prefix || endpoint.path === prefix || endpoint.path.startsWith(`${prefix}/`));
   const options = {
     title: config.title,
     openapiInfoVersion: resolveOpenapiInfoVersion(config),
@@ -69,7 +86,9 @@ export async function analyzeProject(request: AnalyzeProjectRequest): Promise<Pr
           const fileMatch = fileSelectors.size === 0 || fileSelectors.has(normalizeFsPath(endpoint.fsPath)) ||
             (!!endpoint.ownerFsPath && fileSelectors.has(normalizeFsPath(endpoint.ownerFsPath)));
           const endpointMatch = endpointSelectors.size === 0 || endpointSelectors.has(`${endpoint.method.toUpperCase()} ${normalizeEndpointPath(endpoint.path)}`);
-          return fileMatch && endpointMatch;
+          const tagMatch = tagSelectors.length === 0 || tagMatches(endpoint);
+          const prefixMatch = pathPrefixSelectors.length === 0 || pathPrefixMatches(endpoint);
+          return fileMatch && endpointMatch && tagMatch && prefixMatch;
         })
       : analyze(scanned.files, options);
 
@@ -179,6 +198,12 @@ function normalizeEndpointSelector(selector: string): string {
 function normalizeEndpointPath(endpointPath: string): string {
   const normalized = endpointPath.trim().replace(/\/{2,}/g, "/");
   return normalized.startsWith("/") ? normalized : `/${normalized}`;
+}
+
+/** --path-prefix 归一:补前导 /、压缩重复斜杠、去尾斜杠("/" 本身表示全量,返回 "") */
+function normalizePathPrefix(prefix: string): string {
+  const normalized = normalizeEndpointPath(prefix).replace(/\/+$/g, "");
+  return normalized === "/" ? "" : normalized;
 }
 
 function pathDepth(file: string): number {

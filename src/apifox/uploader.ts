@@ -349,7 +349,7 @@ export function formatResult(result: ImportResult, warnings: string[], retries: 
   const endpointPart = [
     c.endpointCreated ? `新增 ${c.endpointCreated}` : "",
     c.endpointUpdated ? `更新 ${c.endpointUpdated}` : "",
-    c.endpointIgnored ? `忽略 ${c.endpointIgnored}` : "",
+    c.endpointIgnored ? `未变化 ${c.endpointIgnored}` : "",
     c.endpointFailed ? `失败 ${c.endpointFailed}` : "",
   ].filter(Boolean);
   if (endpointPart.length) {
@@ -358,7 +358,7 @@ export function formatResult(result: ImportResult, warnings: string[], retries: 
   const schemaPart = [
     c.schemaCreated ? `新增 ${c.schemaCreated}` : "",
     c.schemaUpdated ? `更新 ${c.schemaUpdated}` : "",
-    c.schemaIgnored ? `忽略 ${c.schemaIgnored}` : "",
+    c.schemaIgnored ? `未变化 ${c.schemaIgnored}` : "",
     c.schemaFailed ? `失败 ${c.schemaFailed}` : "",
   ].filter(Boolean);
   if (schemaPart.length) {

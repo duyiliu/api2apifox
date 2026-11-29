@@ -29,6 +29,8 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 | `--quiet` | text 模式隐藏非致命警告；JSON 信封内容不变 |
 | `--file <path>` | 只保留该源文件（相对项目根或绝对路径）里的接口，可重复；解析后过滤 |
 | `--endpoint <METHOD PATH>` | 只保留该接口，如 `"GET /api/users"`，可重复；解析后过滤 |
+| `--tag <名称>` | 只保留该业务模块/Tag（`@Api(tags)`/`@Tag(name)` 归属名或 `x-apifox-folder` 目录名）的接口，可重复；解析后过滤 |
+| `--path-prefix <前缀>` | 只保留 OpenAPI path 以该前缀开头的接口（按 `/` 段边界匹配），可重复；解析后过滤 |
 | `--include <glob>` | 扫描包含的 glob，可重复；传入即整体替换默认值 `**/src/main/java/**/*.java` |
 | `--exclude <glob>` | 扫描排除的 glob，可重复；传入即整体替换默认 5 项 |
 | `--dependency-repo <dir>` | 额外的本地 Maven 仓库目录，可重复（传入即替换配置值） |
@@ -40,7 +42,7 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 | `-h, --help` | 显示帮助 |
 | `-v, --version` | 显示版本 |
 
-`scan` / `export` / `sync` 都支持 `--file` / `--endpoint` 过滤；`config` 只读配置。
+`scan` / `export` / `sync` 都支持 `--file` / `--endpoint` / `--tag` / `--path-prefix` 过滤；`config` 只读配置。
 
 ## 各命令专有参数
 
@@ -169,11 +171,14 @@ api2apifox scan --project . --endpoint "GET /api/users" --format json
 api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 ```
 
-- `--file` / `--endpoint` 是**解析后过滤**，不会减少扫描量；文件多、想加速请用 `--include` / `--exclude` 收敛扫描范围。
+- `--file` / `--endpoint` / `--tag` / `--path-prefix` 是**解析后过滤**，不会减少扫描量；文件多、想加速请用 `--include` / `--exclude` 收敛扫描范围。四种过滤可同时使用，命中条件为「交集」。
 - `--include` / `--exclude` **不是追加，而是整体替换**默认列表。只想额外加一条时要把默认值写全：
   - 默认 include：`**/src/main/java/**/*.java`
   - 默认 exclude：`**/target/**`、`**/build/**`、`**/src/test/**`、`**/sample/**`、`**/.*/**`
 - `--endpoint` 的方法大写、路径与 OpenAPI 一致（带 `/` 前缀），可重复；命不中任何接口时退出码 3、`NO_ENDPOINT_MATCHED`。
+- `--tag` 命中接口归属 Tag（`@Api(tags)`/`@Tag(name)`）或 `x-apifox-folder` 目录名；配置了 `rootFolderName` 时完整目录名（`根/模块`）与末段名（`模块`）都命中。
+- `--path-prefix` 按 `/` 段边界匹配：`/api/v1/users` 命中 `/api/v1/users/{id}`，不命中 `/api/v1/user-details`；缺前导斜杠/尾斜杠会自动归一。
+- `scan` / `export` / `sync` 的 JSON 结果在 `result.scope` 返回实际范围：`type` 为 `workspace`/`file`/`endpoint`/`tag`/`path`/`selection`，`filters[]` 记录生效的筛选；`scan` 与 `sync --dry-run` 的 `scope.endpointCount` 口径一致。
 
 ## 同步语义与安全
 

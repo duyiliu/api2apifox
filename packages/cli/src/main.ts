@@ -57,7 +57,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
         if (options.check || options.baseline) {
           throw new CliError("INVALID_ARGUMENT", "--baseline / --check 仅用于 export 命令", 2);
         }
-        result = scanResult(analyzed, resolved);
+        result = scanResult(analyzed, resolved, options);
         warnings = analyzed.warnings;
         break;
       }
@@ -144,6 +144,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           deleteUnmatchedResources: options.deleteUnmatchedResources,
           deletions,
           scopeType: scope,
+          scopeFilters: scopeFilters(options),
           signal: controller.signal,
           onRetry: (events) => retries.push(...events),
         });
@@ -194,6 +195,8 @@ async function analyzeSelected(
     config: resolved.config,
     files: options.files,
     endpoints: options.endpoints,
+    tags: options.tags,
+    pathPrefixes: options.pathPrefixes,
     signal,
   });
 }
@@ -203,12 +206,18 @@ function ensureEndpoints(analyzed: ProjectAnalysisResult, options: CliOptions): 
     throw new CliError("NO_JAVA_FILES", "没有扫描到任何 Java 源文件，请检查 include/exclude 配置", 3);
   }
   if (!analyzed.endpoints.length) {
-    const code = options.files.length || options.endpoints.length ? "NO_ENDPOINT_MATCHED" : "NO_ENDPOINTS_FOUND";
+    const filtered =
+      options.files.length || options.endpoints.length || options.tags.length || options.pathPrefixes.length;
+    const code = filtered ? "NO_ENDPOINT_MATCHED" : "NO_ENDPOINTS_FOUND";
     throw new CliError(code, "未发现符合范围的 REST 接口", 3);
   }
 }
 
-function scanResult(analyzed: ProjectAnalysisResult, resolved: ResolvedConfigResult): Record<string, unknown> {
+function scanResult(
+  analyzed: ProjectAnalysisResult,
+  resolved: ResolvedConfigResult,
+  options: CliOptions
+): Record<string, unknown> {
   const schemas = analyzed.spec.components?.schemas ?? {};
   return {
     projectRoot: analyzed.projectRoot,
@@ -216,6 +225,7 @@ function scanResult(analyzed: ProjectAnalysisResult, resolved: ResolvedConfigRes
     skippedFiles: analyzed.skippedFiles,
     endpointCount: analyzed.endpoints.length,
     schemaCount: Object.keys(schemas).length,
+    scope: scopeResult(analyzed, options),
     endpoints: analyzed.endpoints.map((endpoint): EndpointSummary => ({
       method: endpoint.method,
       path: endpoint.path,
@@ -240,7 +250,7 @@ async function exportResult(
       throw new CliError("INVALID_ARGUMENT", "--stdout 不能与 --format json 同时使用", 2);
     }
     process.stdout.write(`${JSON.stringify(analyzed.spec, null, 2)}\n`);
-    return { stdout: true, endpointCount: analyzed.endpoints.length };
+    return { stdout: true, endpointCount: analyzed.endpoints.length, scope: scopeResult(analyzed, options) };
   }
   const output = path.resolve(resolved.config.projectRoot, options.output ?? resolved.config.exportPath);
   if (fs.existsSync(output) && !options.force) {
@@ -265,6 +275,7 @@ async function exportResult(
     output,
     endpointCount: analyzed.endpoints.length,
     schemaCount: Object.keys(analyzed.spec.components?.schemas ?? {}).length,
+    scope: scopeResult(analyzed, options),
   };
 }
 
@@ -521,11 +532,50 @@ function retryWarnings(retries: RetryEvent[] | undefined): string[] {
   });
 }
 
+/** result.scope:scan/export/sync 共用同一口径,无筛选时不输出 filters */
+function scopeResult(analyzed: ProjectAnalysisResult, options: CliOptions): SyncResult["scope"] {
+  const filters = scopeFilters(options);
+  return {
+    type: scopeType(options),
+    endpointCount: analyzed.endpoints.length,
+    ...(filters.length ? { filters } : {}),
+  };
+}
+
 function scopeType(options: CliOptions): SyncResult["scope"]["type"] {
+  const extras = (options.tags.length ? 1 : 0) + (options.pathPrefixes.length ? 1 : 0) +
+    (options.files.length ? 1 : 0) + (options.endpoints.length ? 1 : 0);
+  if (extras > 1) {
+    return "selection";
+  }
+  if (options.tags.length) {
+    return "tag";
+  }
+  if (options.pathPrefixes.length) {
+    return "path";
+  }
   if (options.endpoints.length) {
-    return options.files.length ? "selection" : "endpoint";
+    return "endpoint";
   }
   return options.files.length ? "file" : "workspace";
+}
+
+/** result.scope.filters:scan/export/sync --dry-run 同一口径的实际范围描述 */
+function scopeFilters(options: CliOptions): NonNullable<SyncResult["scope"]["filters"]> {
+  const filters: NonNullable<SyncResult["scope"]["filters"]> = [];
+  for (const value of options.tags) {
+    filters.push({ kind: "tag", value });
+  }
+  for (const value of options.pathPrefixes) {
+    filters.push({ kind: "path", value });
+  }
+  for (const value of options.files) {
+    filters.push({ kind: "file", value });
+  }
+  for (const value of options.endpoints) {
+    filters.push({ kind: "endpoint", value });
+  }
+  return filters;
 }
 
 /** 从原始 argv 兜底识别输出格式,供参数解析失败时仍能按调用方要求回报错误 */
@@ -544,6 +594,8 @@ const DEFAULT_EXCLUDE_TEXT = "**/target/**、**/build/**、**/src/test/**、**/s
 /** 公共筛选参数说明：多个命令共用，避免各命令帮助文案彼此漂移 */
 const FILTER_HELP = `  --file <path>             只保留该源文件（相对项目根或绝对路径）里的接口，可重复
   --endpoint <METHOD PATH>  只保留该接口，如 "GET /api/users"，可重复
+  --tag <名称>              只保留该业务模块/Tag（@Api(tags)/@Tag(name) 或 x-apifox-folder 目录名）的接口，可重复
+  --path-prefix <前缀>      只保留 OpenAPI path 以该前缀开头的接口（如 /api/v1/orders），可重复
   --include <glob>          扫描包含的 glob，可重复；传入即整体替换默认值 ${DEFAULT_INCLUDE_TEXT}
   --exclude <glob>          扫描排除的 glob，可重复；传入即整体替换默认值 ${DEFAULT_EXCLUDE_TEXT}`;
 
@@ -555,7 +607,8 @@ const COMMON_HELP = `  --project <dir>           项目根目录，默认当前�
 const HELP_FLAG = `  -h, --help                显示帮助`;
 
 const FILTER_NOTE = `说明:
-  --file / --endpoint 是解析后过滤，不会减少扫描量；想加快速度请用 --include / --exclude 收敛范围。
+  --file / --endpoint / --tag / --path-prefix 是解析后过滤，不会减少扫描量；
+  想加快速度请用 --include / --exclude 收敛范围。四种过滤可同时使用，命中条件为「交集」。
   --include / --exclude 不是追加：传入即整体替换默认列表，需要保留默认范围时请显式写全。`;
 
 function helpText(command?: CliOptions["command"]): string {

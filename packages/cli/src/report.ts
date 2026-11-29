@@ -28,8 +28,12 @@ function scopeLabel(type: SyncProjectResult["scope"]["type"]): string {
       return "指定文件";
     case "endpoint":
       return "指定接口";
+    case "tag":
+      return "指定模块/Tag";
+    case "path":
+      return "指定路径前缀";
     case "selection":
-      return "指定文件与接口";
+      return "指定范围";
   }
 }
 
@@ -200,7 +204,7 @@ export function renderReportHtml(report: SyncReport): string {
     </div>
     <div class="table-wrap"><table id="summaryTable">
       <thead>
-        <tr><th>分类</th><th class="num">新增</th><th class="num">更新</th><th class="num">忽略</th><th class="num">失败</th><th class="num">合计</th></tr>
+        <tr><th>分类</th><th class="num">新增</th><th class="num">更新</th><th class="num">未变化</th><th class="num">失败</th><th class="num">合计</th></tr>
       </thead>
       <tbody></tbody>
     </table></div>
@@ -307,11 +311,12 @@ export function renderReportHtml(report: SyncReport): string {
     var errorCount = (REPORT.errors || []).length;
     var warningCount = (REPORT.warnings || []).length;
     var failed = endpoint.failed + errorCount;
+    var changed = endpoint.created + endpoint.updated + endpoint.failed > 0;
     var banner = el("resultBanner");
     banner.classList.toggle("error", failed > 0);
     banner.classList.toggle("warning", failed === 0 && warningCount > 0);
-    setText("resultTitle", failed > 0 ? "同步完成，但存在失败项" : warningCount > 0 ? "同步完成，有需要关注的警告" : "同步完成");
-    var parts = ["接口新增 " + endpoint.created, "更新 " + endpoint.updated, "忽略 " + endpoint.ignored];
+    setText("resultTitle", failed > 0 ? "同步完成，但存在失败项" : !changed ? "本次无变更" : warningCount > 0 ? "同步完成，有需要关注的警告" : "同步完成");
+    var parts = ["接口新增 " + endpoint.created, "更新 " + endpoint.updated, "未变化 " + endpoint.ignored];
     if (endpoint.failed > 0) { parts.push("失败 " + endpoint.failed); }
     if (errorCount > 0) { parts.push("错误 " + errorCount); }
     if (warningCount > 0) { parts.push("警告 " + warningCount); }
@@ -496,7 +501,7 @@ export function renderReportHtml(report: SyncReport): string {
   }
 
   function summaryTsv() {
-    var lines = ["分类\\t新增\\t更新\\t忽略\\t失败\\t合计"];
+    var lines = ["分类\\t新增\\t更新\\t未变化\\t失败\\t合计"];
     var rows = (REPORT && REPORT.summary) || [];
     for (var i = 0; i < rows.length; i++) {
       lines.push([rows[i].category, rows[i].created, rows[i].updated, rows[i].ignored, rows[i].failed, rows[i].total].join("\\t"));
@@ -533,7 +538,7 @@ export function renderReportHtml(report: SyncReport): string {
 
   function markdown() {
     var lines = ["## 同步结果", "", "- 目标：" + REPORT.target, "- 范围：" + REPORT.scope, "- 时间：" + REPORT.finishedAt, "- 冲突策略：" + REPORT.conflict, ""];
-    lines.push("| 分类 | 新增 | 更新 | 忽略 | 失败 | 合计 |", "| --- | ---: | ---: | ---: | ---: | ---: |");
+    lines.push("| 分类 | 新增 | 更新 | 未变化 | 失败 | 合计 |", "| --- | ---: | ---: | ---: | ---: | ---: |");
     var rows = (REPORT && REPORT.summary) || [];
     for (var i = 0; i < rows.length; i++) {
       lines.push("| " + mdCell(rows[i].category) + " | " + rows[i].created + " | " + rows[i].updated + " | " + rows[i].ignored + " | " + rows[i].failed + " | " + rows[i].total + " |");
