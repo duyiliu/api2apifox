@@ -41,12 +41,18 @@ export interface SyncEndpointRow {
   apifoxEndpointId?: number;
   /** Apifox 回传的 Mock 地址；未回传时不出现（不猜测拼装） */
   mockUrl?: string;
+  /** 本次同步的接口级结果；无法归因时不出现（见 SyncReport.endpointStatuses 归因说明） */
+  status?: "created" | "updated" | "failed";
+  /** 失败原因文案；Apifox 不指明失败接口时退化为导入错误列表 */
+  statusReason?: string;
 }
 
 /** 链接口径；reason 在 partial 时也可能出现 */
 export interface SyncEndpointLinkSummary {
   mode: EndpointLinks["mode"];
   reason?: string;
+  /** 逐接口同步结果的归因口径（apifox/partial/inferred/none） */
+  statuses?: EndpointLinks["statuses"];
 }
 
 /** 一次同步的结果快照，用于结果面板/通知展示 */
@@ -157,6 +163,8 @@ export function buildSyncReport(input: BuildSyncReportInput): SyncReport {
       imported: input.importedEndpoints,
       apiBaseUrl: input.apiBaseUrl ?? "",
       projectId: input.projectId,
+      counters: input.counters,
+      errors: input.errors,
     });
   const endpoints: SyncEndpointRow[] = input.endpoints.map((ep, index) => {
     const link = endpointLinks.links[index];
@@ -173,6 +181,8 @@ export function buildSyncReport(input: BuildSyncReportInput): SyncReport {
       ...(link?.degraded ? { degraded: true } : {}),
       ...(link?.apifoxEndpointId ? { apifoxEndpointId: link.apifoxEndpointId } : {}),
       ...(link?.mockUrl ? { mockUrl: link.mockUrl } : {}),
+      ...(link?.status ? { status: link.status } : {}),
+      ...(link?.statusReason ? { statusReason: link.statusReason } : {}),
     };
   });
 
@@ -186,7 +196,11 @@ export function buildSyncReport(input: BuildSyncReportInput): SyncReport {
       input.schemaConflictBehavior
     )}`,
     summary: toSummaryRows(input.counters),
-    endpointLinks: { mode: endpointLinks.mode, ...(endpointLinks.reason ? { reason: endpointLinks.reason } : {}) },
+    endpointLinks: {
+      mode: endpointLinks.mode,
+      ...(endpointLinks.reason ? { reason: endpointLinks.reason } : {}),
+      ...(endpointLinks.statuses ? { statuses: endpointLinks.statuses } : {}),
+    },
     endpoints,
     errors: input.errors.map((e) => e.message || e.code || "未知错误"),
     warnings: [...input.warnings],

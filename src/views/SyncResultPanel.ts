@@ -257,6 +257,7 @@ export class SyncResultPanel {
     th.sortable:hover { color: var(--vscode-foreground); }
     th .arrow { margin-left: 4px; font-size: 10px; }
     tbody tr:hover { background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.04)); }
+    tbody tr.row-failed { background: rgba(241, 76, 76, 0.08); }
     .num { text-align: right; font-variant-numeric: tabular-nums; }
     .cell-path { font-family: var(--vscode-editor-font-family, monospace); word-break: break-all; }
     .muted { color: var(--muted); }
@@ -265,6 +266,13 @@ export class SyncResultPanel {
     .badge.info { background: rgba(55, 148, 255, 0.16); color: var(--info); }
     .badge.muted-badge { background: rgba(140, 140, 140, 0.16); color: var(--muted); }
     .badge.error { background: rgba(241, 76, 76, 0.16); color: var(--error); }
+    .status-badge { display: inline-block; border-radius: 3px; padding: 0 8px; font-size: 11.5px; }
+    .status-created { background: rgba(73, 179, 107, 0.18); color: var(--ok); }
+    .status-updated { background: rgba(55, 148, 255, 0.16); color: var(--info); }
+    .status-failed { background: rgba(241, 76, 76, 0.16); color: var(--error); }
+    .failed-note { color: var(--error); font-size: 12px; margin-top: 8px; }
+    .status-note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+    select { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 3px; padding: 4px 6px; font-size: 12px; font-family: inherit; }
     .method { font-family: var(--vscode-editor-font-family, monospace); font-size: 11.5px; font-weight: 600; }
     .method-get { color: #3794ff; }
     .method-post { color: #49b36b; }
@@ -342,6 +350,7 @@ export class SyncResultPanel {
       <tbody></tbody>
     </table></div>
     <div class="empty hidden" id="summaryEmpty">Apifox 未返回计数。</div>
+    <p class="failed-note hidden" id="failedNote"></p>
   </div>
 
   <div class="section hidden" id="issueSection">
@@ -353,6 +362,13 @@ export class SyncResultPanel {
     <div class="section-head">
       <h2>接口清单<span class="count" id="endpointCount"></span></h2>
       <div class="tools">
+        <select id="statusFilter" aria-label="按同步结果筛选">
+          <option value="">同步结果：全部</option>
+          <option value="created">新建</option>
+          <option value="updated">更新</option>
+          <option value="failed">失败</option>
+          <option value="unknown">未知</option>
+        </select>
         <input id="filter" type="search" placeholder="过滤 名称/方法/路径/目录/文件">
         <button type="button" id="btnCopyEndpoints">复制清单 (TSV)</button>
         <button type="button" id="btnCopyMarkdown">复制 Markdown</button>
@@ -367,6 +383,7 @@ export class SyncResultPanel {
           <th class="sortable" data-key="path" tabindex="0" role="button">路径</th>
           <th class="sortable" data-key="folder" tabindex="0" role="button">目录</th>
           <th class="sortable" data-key="file" tabindex="0" role="button">源文件</th>
+          <th class="sortable" data-key="status" tabindex="0" role="button">同步结果</th>
           <th>Apifox 接口</th>
         </tr>
       </thead>
@@ -375,6 +392,7 @@ export class SyncResultPanel {
     <div class="empty hidden" id="endpointEmpty">没有接口。</div>
     <div class="empty hidden" id="endpointFilteredEmpty">没有匹配的接口。</div>
     <p class="empty hidden" id="endpointLinkNote"></p>
+    <p class="status-note hidden" id="endpointStatusNote"></p>
   </div>
 
   <script nonce="${nonce}">
@@ -383,6 +401,7 @@ export class SyncResultPanel {
     let sortKey = "folder";
     let sortDir = 1;
     let keyword = "";
+    let statusFilter = "";
     let readySent = false;
 
     const el = (id) => document.getElementById(id);
@@ -442,18 +461,28 @@ export class SyncResultPanel {
       if (errorCount > 0) { parts.push("错误 " + errorCount); }
       if (warningCount > 0) { parts.push("警告 " + warningCount); }
       setText("resultDetail", parts.join(" · "));
+      // 汇总 badge 下补一句「失败 N 个接口」
+      const failedNote = el("failedNote");
+      failedNote.textContent = endpoint.failed > 0 ? "失败 " + endpoint.failed + " 个接口" : "";
+      failedNote.classList.toggle("hidden", endpoint.failed <= 0);
     }
+
+    const STATUS_LABEL = { created: "新建", updated: "更新", failed: "失败" };
+
+    const statusOf = (row) => (row && STATUS_LABEL[row.status] ? row.status : "unknown");
 
     function visibleEndpoints() {
       const all = (report && report.endpoints) || [];
       const kw = keyword.trim().toLowerCase();
-      const filtered = kw
-        ? all.filter((r) => [r.name, r.method, r.path, r.folder, r.controller, r.file].join(" ").toLowerCase().includes(kw))
-        : all.slice();
+      const filtered = all.filter((r) => {
+        if (statusFilter && statusOf(r) !== statusFilter) { return false; }
+        if (!kw) { return true; }
+        return [r.name, r.method, r.path, r.folder, r.controller, r.file].join(" ").toLowerCase().includes(kw);
+      });
       const dir = sortDir;
       filtered.sort((a, b) => {
-        const av = String(a[sortKey] || "");
-        const bv = String(b[sortKey] || "");
+        const av = sortKey === "status" ? STATUS_LABEL[statusOf(a)] || "未知" : String(a[sortKey] || "");
+        const bv = sortKey === "status" ? STATUS_LABEL[statusOf(b)] || "未知" : String(b[sortKey] || "");
         return av.localeCompare(bv, "zh-Hans-CN") * dir || a.path.localeCompare(b.path) * dir;
       });
       return filtered;
@@ -464,7 +493,7 @@ export class SyncResultPanel {
       tbody.textContent = "";
       const all = (report && report.endpoints) || [];
       const rows = visibleEndpoints();
-      el("endpointCount").textContent = keyword.trim()
+      el("endpointCount").textContent = keyword.trim() || statusFilter
         ? " 共 " + all.length + " 个，筛出 " + rows.length + " 个"
         : " 共 " + all.length + " 个";
       el("endpointEmpty").classList.toggle("hidden", all.length > 0);
@@ -472,6 +501,7 @@ export class SyncResultPanel {
 
       for (const row of rows) {
         const tr = document.createElement("tr");
+        if (row.status === "failed") { tr.className = "row-failed"; }
         const name = document.createElement("td");
         name.textContent = row.name;
         tr.appendChild(name);
@@ -505,6 +535,27 @@ export class SyncResultPanel {
         }));
         file.appendChild(source);
         tr.appendChild(file);
+
+        const statusTd = document.createElement("td");
+        const statusLabel = STATUS_LABEL[row.status];
+        if (!statusLabel) {
+          statusTd.textContent = "—";
+          statusTd.className = "muted";
+        } else {
+          const badge = document.createElement("span");
+          badge.className = "status-badge status-" + row.status;
+          badge.textContent = statusLabel;
+          statusTd.appendChild(badge);
+          if (row.statusReason) {
+            statusTd.title = row.statusReason;
+            const reason = document.createElement("div");
+            reason.className = "muted";
+            reason.style.fontSize = "11.5px";
+            reason.textContent = row.statusReason;
+            statusTd.appendChild(reason);
+          }
+        }
+        tr.appendChild(statusTd);
 
         const apifox = document.createElement("td");
         const addLink = (text, url) => {
@@ -570,6 +621,11 @@ export class SyncResultPanel {
       const note = el("endpointLinkNote");
       note.textContent = linkInfo.reason || "";
       note.classList.toggle("hidden", !linkInfo.reason);
+      // 状态归因注记:推断出的成败要标口径,不能与 Apifox 逐条返回混为一谈
+      const statusInfo = linkInfo.statuses || {};
+      const statusNote = el("endpointStatusNote");
+      statusNote.textContent = statusInfo.reason || "";
+      statusNote.classList.toggle("hidden", !statusInfo.reason);
       renderResultBanner();
       renderSummary();
       renderEndpoints();
@@ -585,11 +641,17 @@ export class SyncResultPanel {
     }
 
     function endpointTsv() {
-      const lines = ["接口名称\t方法\t路径\t目录\t源文件\tApifox 接口\tMock 地址"];
+      const lines = ["接口名称\t方法\t路径\t目录\t源文件\t同步结果\tApifox 接口\tMock 地址"];
       for (const row of visibleEndpoints()) {
-        lines.push([row.name, row.method, row.path, row.folder, row.file, linkText(row), row.mockUrl || ""].join("\t"));
+        lines.push([row.name, row.method, row.path, row.folder, row.file, statusText(row), linkText(row), row.mockUrl || ""].join("\t"));
       }
       return lines.join("\\n");
+    }
+
+    // 失败行复制时带原因,否则粘贴出去的「失败」没法排查
+    function statusText(row) {
+      const label = STATUS_LABEL[row.status] || "";
+      return label && row.statusReason ? label + "（" + row.statusReason + "）" : label;
     }
 
     // 降级行必须带标注,否则复制出去的项目页会被当成接口文档页
@@ -612,11 +674,11 @@ export class SyncResultPanel {
       }
       const reason = (report.endpointLinks || {}).reason;
       if (reason) { lines.push("", "> 链接说明：" + reason); }
-      lines.push("", "| 接口名称 | 方法 | 路径 | 目录 | Apifox 接口 | Mock 地址 |", "| --- | --- | --- | --- | --- | --- |");
+      lines.push("", "| 接口名称 | 方法 | 路径 | 目录 | 同步结果 | Apifox 接口 | Mock 地址 |", "| --- | --- | --- | --- | --- | --- | --- |");
       for (const row of visibleEndpoints()) {
         lines.push(
           "| " + mdCell(row.name) + " | " + mdCell(row.method) + " | " + mdCell(row.path) + " | " +
-            mdCell(row.folder) + " | " + mdCell(linkText(row)) + " | " + mdCell(row.mockUrl) + " |"
+            mdCell(row.folder) + " | " + mdCell(statusText(row)) + " | " + mdCell(linkText(row)) + " | " + mdCell(row.mockUrl) + " |"
         );
       }
       if ((report.errors || []).length) {
@@ -643,6 +705,10 @@ export class SyncResultPanel {
 
     el("filter").addEventListener("input", (event) => {
       keyword = event.target.value || "";
+      renderEndpoints();
+    });
+    el("statusFilter").addEventListener("change", (event) => {
+      statusFilter = event.target.value || "";
       renderEndpoints();
     });
 

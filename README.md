@@ -72,7 +72,7 @@ api2apifox config --project . --format json                  # 查看生效配�
 
 > `VAR=xxx cmd` 是 bash 写法；PowerShell 需先 `$env:API2APIFOX_TOKEN = "APS_xxx"` 再执行命令，cmd 用 `set API2APIFOX_TOKEN=APS_xxx`。
 
-`sync` 真正写入后会在浏览器自动弹出同步结果报告页（汇总计数、错误警告、接口清单，同 VS Code 结果面板）；`--no-report` 可关闭。
+`sync` 真正写入后会在浏览器自动弹出同步结果报告页（汇总计数、错误警告、带逐接口同步结果的接口清单，同 VS Code 结果面板）；`--no-report` 可关闭。
 
 ### 范围与筛选
 
@@ -188,7 +188,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - 默认会把已存在接口的目录同步成最新 `x-apifox-folder`(对应 Apifox 导入选项 `updateFolderOfChangedEndpoint`);关掉该开关则只更新接口内容,不迁移目录
 - 默认只增改不删除;开启 `deleteUnmatchedResources` 后同步变为镜像:同步前先拉取 Apifox 现有接口与模型,列出将被删除的条目并要求确认,确认后才带 `deleteUnmatchedResources` 导入。只在「整个工作区 + 默认扫描范围」时生效,单文件/单接口/勾选同步以及用 include/exclude 收窄扫描范围的同步都不会删除任何远端内容
 - 冲突策略可配:覆盖 / 自动合并 / 保留现有 / 新建
-- 同步完成后打开「同步结果」面板:导入计数按「接口 / 数据模型 / 目录 × 新增 / 更新 / 忽略 / 失败」成表,并列出本次同步的接口清单(名称 / 方法 / 路径 / 目录 / 源文件),支持排序、过滤与一键复制(TSV / Markdown);通知栏保留一行摘要,可点「查看结果表」重新打开面板(命令 `查看上次同步结果`)
+- 同步完成后打开「同步结果」面板:导入计数按「接口 / 数据模型 / 目录 × 新增 / 更新 / 忽略 / 失败」成表,并列出本次同步的接口清单(名称 / 方法 / 路径 / 目录 / 源文件 / 同步结果),支持排序、按状态筛选与一键复制(TSV / Markdown);逐接口成败按「Apifox 逐条返回 > 导入计数推断 > 无法归因」三层口径标注来源,失败行红色高亮并带原因;通知栏保留一行摘要,可点「查看结果表」重新打开面板(命令 `查看上次同步结果`)
 
 ### 依赖 jar 类型识别(零配置)
 
