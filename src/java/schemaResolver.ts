@@ -5,6 +5,7 @@ import { HelperProperties } from "../config/helperProperties";
 import { detectValueSyntax, evalCondition, evalRuleValue, RuleContext } from "./ruleEval";
 import { resolveScopedType, typeScopeOf } from "./typeIndex";
 import { RESPONSE_WRAPPER_NAMES, TRANSPARENT_RESPONSE_WRAPPERS } from "./responseWrapper";
+import { applyJsonNaming, JsonNamingStyle, readJsonNaming } from "./jacksonNaming";
 
 export interface JsonSchema {
   type?: string;
@@ -347,7 +348,39 @@ function enumSchema(info: ClassInfo, ctx: ResolveContext): JsonSchema {
   return schema;
 }
 
+/**
+ * bean 的有效命名策略:类自身声明的 `@JsonNaming` 优先,否则取父类链上最近的声明
+ * (Jackson 合并类注解时自身优先、父类其次,且策略作用于整个 bean 含继承字段)。
+ */
+function beanJsonNaming(info: ClassInfo, ctx: ResolveContext): JsonNamingStyle {
+  const visited = new Set<string>();
+  let current: ClassInfo | undefined = info;
+  while (current && !visited.has(current.qualifiedName)) {
+    visited.add(current.qualifiedName);
+    const declared = readJsonNaming(current.annotations);
+    if (declared) {
+      if (declared.unsupported) {
+        const msg = `类 ${current.simpleName} 的 @JsonNaming 策略无法识别(${declared.unsupported}),字段名按 Java 名称输出`;
+        if (ctx.fieldWarnings && !ctx.fieldWarnings.includes(msg)) {
+          ctx.fieldWarnings.push(msg);
+        }
+      }
+      return declared.naming;
+    }
+    if (!current.superClass) {
+      break;
+    }
+    const supRef = parseTypeText(current.superClass);
+    current = resolveScopedType(ctx.index, supRef.name, typeScopeOf(current));
+  }
+  return "none";
+}
+
 function classSchema(info: ClassInfo, ctx: ResolveContext): JsonSchema {
+  return classSchemaWithNaming(info, ctx, beanJsonNaming(info, ctx));
+}
+
+function classSchemaWithNaming(info: ClassInfo, ctx: ResolveContext, naming: JsonNamingStyle): JsonSchema {
   const fields: FieldInfo[] = info.fields.length ? info.fields : info.recordComponents;
   // 字段类型在**本类的作用域**下解析:同名嵌套类型优先于顶层类型(与 Java/PSI 一致)
   const classCtx: ResolveContext = { ...ctx, scope: typeScopeOf(info) };
@@ -366,7 +399,7 @@ function classSchema(info: ClassInfo, ctx: ResolveContext): JsonSchema {
           supBindings.set(p, bindTypeArgument(supRef.args[i], classCtx));
         }
       });
-      const supSchema = classSchema(supInfo, { ...classCtx, bindings: supBindings });
+      const supSchema = classSchemaWithNaming(supInfo, { ...classCtx, bindings: supBindings }, naming);
       Object.assign(properties, supSchema.properties ?? {});
       required.push(...(supSchema.required ?? []));
     }
@@ -395,12 +428,13 @@ function classSchema(info: ClassInfo, ctx: ResolveContext): JsonSchema {
     const jsonProp = findAnn(field.annotations, "JsonProperty");
     const gsonName = findAnn(field.annotations, "SerializedName");
     const fastName = findAnn(field.annotations, "JSONField");
+    const implicitName = naming === "none" ? field.name : applyJsonNaming(naming, field.name);
     const propName =
       rule.fieldName ??
       ((jsonProp ? annStr(jsonProp.args, "value", "name") : undefined) ??
         (gsonName ? annStr(gsonName.args, "value", "name") : undefined) ??
         (fastName ? annStr(fastName.args, "name") : undefined) ??
-        field.name);
+        implicitName);
     let schema = resolveTypeText(field.typeText, classCtx);
     // field.type 规则:整个替换输出 schema 类型(覆盖 $ref/数组/对象形态),保留 nullable
     if (rule.typeOverride) {
@@ -1197,3 +1231,4 @@ export function paramRuleEngine(p: ParamRuleSubject, subject: string, ctx: Resol
 function truncate(s: string, n: number): string {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
+
