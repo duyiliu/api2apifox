@@ -121,7 +121,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | --- | --- |
 | **接口识别** | Spring MVC、Spring Cloud OpenFeign、JAX-RS、Actuator 自定义端点 |
 | **参数解析** | 常用 Spring MVC 注解、`MultipartFile`、`Pageable`;无注解简单类型按 Spring 默认规则 |
-| **模型展开** | DTO 递归展开(含静态内部类)、泛型实例化、`ResponseEntity`/`Mono`/`Flux` 与异步返回(`CompletableFuture`/`CompletionStage`/`Callable`/`DeferredResult`)解包、枚举、继承合并、循环引用 |
+| **模型展开** | DTO 递归展开(含静态内部类)、泛型实例化、`ResponseEntity`/`Mono`/`Flux` 与异步返回(`CompletableFuture`/`CompletionStage`/`Callable`/`DeferredResult`)解包、Jackson `@JsonUnwrapped` 展平、枚举、继承合并、循环引用 |
 | **分页包装** | `PageInfo`、MyBatis-Plus `IPage`、Spring Data `Page`/`PageImpl`/`Slice` 自动展开 |
 | **注解支持** | OpenAPI 3 / Swagger 2 / Javadoc 文档注解、Bean Validation、Jackson / FASTJSON / GSON、响应声明 |
 | **同步控制** | 目录命名、根目录、冲突策略可配;项目 / 文件 / 单接口(CodeLens)三种粒度;同步串行化(并发入口自动合并);同步后出「同步结果」面板(计数表 + 接口清单,可排序 / 过滤 / 复制) |
@@ -163,6 +163,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - 响应外壳解包:`ResponseEntity`/`HttpEntity`/`Mono`/`CompletableFuture`/`CompletionStage`/`Callable`/`DeferredResult` 渲染为泛型实参,可嵌套(如 `CompletableFuture<ResponseEntity<T>>`);`Flux<T>` 展开为数组、`Optional<T>` 加可空、`Page` 系列展开为分页对象
 - 异步返回的边界:`void`/`Void`(含 `Mono<Void>`/`DeferredResult<Void>`)不产出响应体;裸包装类型(无泛型实参)降级为空 body 并告警,不中断生成
 - `SseEmitter`/`ResponseBodyEmitter` 标注 `text/event-stream`,不产出 body schema(避免把发射器误渲染成业务对象)
+- `@JsonUnwrapped` 字段不生成嵌套 `$ref`,目标类型的字段(含 Bean Validation 约束、description、required)直接展平进父模型;支持 `prefix`/`suffix` 改名与递归展平,`enabled=false` 回退普通字段;与已有字段撞名时保留首个并告警,循环展平(A 展平 B、B 展平 A)有界截断并告警;被展平类型不再产出独立数据模型
 - 枚举、继承字段合并、循环引用(`$ref`)
 
 ### 分页包装内置识别
@@ -175,7 +176,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 - **文档注解**:OpenAPI 3(`@Operation/@Tag/@Parameter/@Schema`,支持 hidden)、Swagger 2(`@Api/@ApiOperation/@ApiModel/@ApiModelProperty/@ApiParam` 与 `@ApiImplicitParams/@ApiImplicitParam`)、Javadoc(`@param/@return`)
 - **Bean Validation**:`@NotNull/@NotBlank/@NotEmpty` → required,`@Size` → minLength/maxLength/minItems/maxItems,`@Min/@Max/@DecimalMin/@DecimalMax`(含 inclusive=false)→ minimum/maximum,`@Pattern` → pattern,`@Email` → format,`@Positive/@Negative` 等
-- **序列化注解**:Jackson `@JsonProperty/@JsonIgnore` 与类级 `@JsonNaming`(SnakeCase/KebabCase/LowerCase/UpperCamelCase/LowerDotCase,兼容 `PropertyNamingStrategies` 与旧 `PropertyNamingStrategy`;仅在没有显式序列化名时参与字段命名,继承字段同样生效)、FASTJSON `@JSONField(name/serialize)`、GSON `@SerializedName`
+- **序列化注解**:Jackson `@JsonProperty/@JsonIgnore/@JsonUnwrapped` 与类级 `@JsonNaming`(SnakeCase/KebabCase/LowerCase/UpperCamelCase/LowerDotCase,兼容 `PropertyNamingStrategies` 与旧 `PropertyNamingStrategy`;仅在没有显式序列化名时参与字段命名,继承字段同样生效)、FASTJSON `@JSONField(name/serialize)`、GSON `@SerializedName`
 - **响应声明**:`@ApiResponses/@ApiResponse`(含 `@Schema(implementation=X.class)` 响应体)、`@ResponseStatus` → 额外状态码;`@Deprecated` → deprecated
 - **字段级弃用**:DTO 字段/record 组件上的 `@Deprecated` → 该 schema property 的 `deprecated: true`,javadoc `@deprecated` 文本原文拼接进字段 description;引用类型经 `allOf` 包装承载,未弃用字段不受影响(源码与依赖 jar 字节码两条解析路径均支持)
 - **统一异常响应**:`@RestControllerAdvice/@ControllerAdvice` 中的 `@ExceptionHandler` 按 `@ResponseStatus`(或 `ResponseEntity.status(...)`/工厂方法/构造器)映射错误状态码,返回类型(含 `ResponseDto<Void>` 这类统一包装)走模型解析;无 `basePackages`/`basePackageClasses`/`assignableTypes` 的全局 advice 作用于全部 Spring MVC 接口,收窄声明按包名前缀与父类/接口链匹配,挂不上会告警;方法级 `@ApiResponse/@ResponseStatus` 同码优先,advice 声明的 200 不覆盖接口内置成功响应(冲突记 warning)
