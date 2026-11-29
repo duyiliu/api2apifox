@@ -32,6 +32,12 @@ export interface ResolvedConfig {
   rootFolderName: string;
   /** 覆盖已存在接口时,是否按 x-apifox-folder 同步更新其目录 */
   updateFolderOfChangedEndpoint: boolean;
+  /**
+   * 是否让 Apifox 删除「项目中已存在、但本次导入的 spec 里不存在」的接口与数据模型
+   * (对应 import-openapi 的 deleteUnmatchedResources)。
+   * 默认 false:只增改不删除;开启后同步变为镜像,必须先看删除预览再确认。
+   */
+  deleteUnmatchedResources: boolean;
   schemaFolderId: number;
   helperPropertiesEnabled: boolean;
   enumFieldDoc: boolean;

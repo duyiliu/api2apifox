@@ -29,6 +29,7 @@ function config(root: string, overrides: Partial<ResolvedConfig> = {}): Resolved
     folderNameSource: "tag",
     rootFolderName: "",
     updateFolderOfChangedEndpoint: true,
+    deleteUnmatchedResources: false,
     schemaFolderId: 0,
     helperPropertiesEnabled: true,
     enumFieldDoc: false,

@@ -18,7 +18,8 @@ import { createSingleFlight } from "./core/singleFlight";
 import { loadSpringPathPrefixes, resetSpringPathPrefixCache, SpringPathPrefixes } from "./core/projectScanner";
 import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDependencyJars } from "./java/jarIndex";
 import { createGitEntryProbe, findNestedCheckoutRoot, isInHiddenDirectory, isSkippedCheckout } from "./java/scanScope";
-import { buildSyncPreflightDetail, syncTargetLabel } from "./ui/syncPreflight";
+import { buildSyncPreflightDetail, deletionPreviewSummary, syncTargetLabel } from "./ui/syncPreflight";
+import { computeDeletionPreview, DeletionPreview } from "./openapi/deletionPreview";
 import { buildSyncReport, projectWebUrl } from "./ui/syncResult";
 
 const cache = new AnalyzeCache();
@@ -408,6 +409,8 @@ export function activate(context: vscode.ExtensionContext): void {
     scopeLabel: string;
     confirm?: boolean;
     selection?: { visible: number; hidden: number };
+    /** 本次同步是否覆盖整个工作区(只有它为 true 时删除传播才会生效) */
+    workspaceScope?: boolean;
   };
 
   /** 同步一组接口(整包/单文件/单接口共用):先校验账号项目,再解析、确认并上传。 */
@@ -437,10 +440,25 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.window.showWarningMessage(emptyHint);
           return;
         }
+        const settings = getSettings();
+        const deleting = settings.deleteUnmatchedResources === true && options.workspaceScope === true;
+        // 删除传播是破坏性操作:先拉远端快照算出「会删掉什么」,再让用户对着清单确认。
+        // 拉不到远端时直接失败,不能带着「未知删除范围」去执行。
+        let deletions: DeletionPreview | undefined;
+        if (deleting) {
+          try {
+            deletions = await vscode.window.withProgress(
+              { location: vscode.ProgressLocation.Notification, title: "api2apifox: 获取 Apifox 现有接口与数据模型...", cancellable: false },
+              async () => computeDeletionPreview(await client.exportOpenapi(settings.projectId), analyzed.spec)
+            );
+          } catch (err) {
+            vscode.window.showErrorMessage(`无法获取删除预览,已取消同步:${errorMessage(err)}`);
+            return;
+          }
+        }
         if (options.confirm) {
-          const settings = getSettings();
           const picked = await vscode.window.showWarningMessage(
-            "确认批量同步到 Apifox？",
+            deletions?.hasDeletions ? "确认删除并同步到 Apifox？" : "确认批量同步到 Apifox？",
             {
               modal: true,
               detail: buildSyncPreflightDetail({
@@ -453,24 +471,29 @@ export function activate(context: vscode.ExtensionContext): void {
                 schemaConflictBehavior: settings.schemaConflictBehavior,
                 visibleChecked: options.selection?.visible,
                 hiddenChecked: options.selection?.hidden,
+                deletions,
               }),
             },
-            "开始同步"
+            deletions?.hasDeletions ? "删除并同步" : "开始同步"
           );
-          if (picked !== "开始同步") {
+          const confirmLabel = deletions?.hasDeletions ? "删除并同步" : "开始同步";
+          if (picked !== confirmLabel) {
             return;
           }
         }
         try {
-          const settings = getSettings();
-          const outcome = await syncToApifox(client, settings, analyzed);
+          const outcome = await syncToApifox(client, settings, analyzed, { workspaceScope: options.workspaceScope === true });
           // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
           SyncResultPanel.createOrShow(
             buildSyncReport({
               counters: outcome.counters,
               errors: outcome.errors,
               // 重试必须出现在结果面板的「需要关注」里,否则同步变慢看起来毫无原因
-              warnings: [...analyzed.warnings, ...retryMessages(outcome.retries)],
+              warnings: [
+                ...analyzed.warnings,
+                ...retryMessages(outcome.retries),
+                ...(deletions?.hasDeletions ? [`删除传播:${deletionPreviewSummary(deletions)}`] : []),
+              ],
               endpoints: analyzed.endpoints,
               importedEndpoints: outcome.endpoints,
               apiBaseUrl: settings.apiBaseUrl,
@@ -1068,7 +1091,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await doSync(
         "没有扫描到任何 Java 源文件",
         (token) => analyzeWorkspace(undefined, token),
-        { scopeLabel: "整个工作区", confirm: true }
+        { scopeLabel: "整个工作区", confirm: true, workspaceScope: true }
       );
     })
   );

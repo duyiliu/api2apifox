@@ -41,6 +41,8 @@ export interface CliOptions {
   retryCount?: number;
   /** 覆盖已存在接口时是否同步更新其目录；undefined 表示沿用配置文件/默认值 */
   updateFolderOfChangedEndpoint?: boolean;
+  /** 删除传播:让 Apifox 删除未匹配的接口与模型；undefined 表示沿用配置文件/默认值 */
+  deleteUnmatchedResources?: boolean;
   /** OpenAPI info.version 显式覆盖；undefined 表示沿用配置文件/pom.xml/默认值 */
   openapiInfoVersion?: string;
 }
@@ -78,6 +80,8 @@ const argumentOptions = {
   "openapi-version": { type: "string" },
   "update-folder": { type: "boolean" },
   "no-update-folder": { type: "boolean" },
+  "delete-unmatched-resources": { type: "boolean" },
+  "keep-unmatched-resources": { type: "boolean" },
 } as const satisfies NonNullable<ParseArgsConfig["options"]>;
 
 type ParsedArguments = ReturnType<typeof parseArgs<{ options: typeof argumentOptions }>>;
@@ -147,7 +151,34 @@ export function parseCliArgs(argv: string[]): CliOptions {
         : parseNonNegativeInteger(parsed.values["retry-count"], "--retry-count"),
     openapiInfoVersion: parseOpenapiVersion(parsed.values["openapi-version"]),
     updateFolderOfChangedEndpoint: parsed.values["no-update-folder"] ? false : parsed.values["update-folder"] ? true : undefined,
+    deleteUnmatchedResources: parseDeleteUnmatchedResources(parsed.values),
   };
+}
+
+/**
+ * --delete-unmatched-resources / --keep-unmatched-resources 互斥。
+ * 两个都不传时返回 undefined,由配置文件/默认值决定(默认 false,只增改不删除)。
+ */
+function parseDeleteUnmatchedResources(values: {
+  "delete-unmatched-resources"?: boolean;
+  "keep-unmatched-resources"?: boolean;
+}): boolean | undefined {
+  const on = values["delete-unmatched-resources"] === true;
+  const off = values["keep-unmatched-resources"] === true;
+  if (on && off) {
+    throw new CliError(
+      "INVALID_ARGUMENT",
+      "--delete-unmatched-resources 不能与 --keep-unmatched-resources 同时使用",
+      2
+    );
+  }
+  if (on) {
+    return true;
+  }
+  if (off) {
+    return false;
+  }
+  return undefined;
 }
 
 function parseOpenapiVersion(raw: string | undefined): string | undefined {

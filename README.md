@@ -65,6 +65,8 @@ api2apifox export --project . --output openapi.gen.json      # 导出 OpenAPI 3.
 api2apifox export --project . --stdout                       # OpenAPI 直接输出到 stdout
 api2apifox sync --project . --project-id 123456 --dry-run --format json  # 同步预演(不写入)
 API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes --format json
+API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
+  --delete-unmatched-resources --format json                 # 镜像同步:先预览将删除的条目
 api2apifox config --project . --format json                  # 查看生效配置
 ```
 
@@ -92,6 +94,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - 稳定退出码：`0` 成功 / `2` 参数或确认错误 / `3` 无 Java 文件或目标接口 / `4` 鉴权错误 / `5` 网络或服务错误 / `6` 导入部分失败或检测到破坏性 API 变更 / `7` 本地错误；完整表见 SKILL.md。
 - 真正同步必须在交互终端确认或显式传 `--yes`；首次导入可能较慢，超时上限默认 300s，可用 `--timeout-ms` 调整。返回 `REQUEST_TIMEOUT` 时请先查询目标项目再重试。
 - 429 限流、502/503/504 网关错误与连接建立阶段的瞬时网络错误会自动重试（默认 2 次，指数退避 1s、3s，`Retry-After` 优先）；`--retry-count`（或配置键 `retryCount`）调整次数，`0` 关闭。`--timeout-ms` 只约束单次尝试，退避等待另计；重试记录在 JSON 信封的 `warnings` 里。
+- 默认**只增改、不删除**：代码里删掉的接口/模型仍留在 Apifox。`--delete-unmatched-resources`（或配置键 `deleteUnmatchedResources: true`）开启镜像同步后，Apifox 会删除「项目里有、本次导入包里没有」的接口与数据模型；同步前先只读导出远端快照，把将删除的清单打到 stderr 并要求确认，远端取不到即中止。该开关只在「整个工作区」全量同步时生效，`--file` / `--endpoint` 局部同步会自动关闭删除。`--keep-unmatched-resources` 可覆盖配置文件里的开关。
 
 > Skill/CLI 与 VS Code 扩展的配置**相互独立**：Skill/CLI 读取 `.api2apifox.json`、`API2APIFOX_*` 环境变量与命令行参数；扩展只读取 VS Code 设置 `apifoxHelper.*`，令牌保存在 VS Code SecretStorage。两边需分别配置，改一边不会影响另一边。
 
@@ -183,6 +186,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 - 目录命名来源可配(`@Tag` 注解值或 Controller 类名),可选根目录与数据模型目录(自动创建);目录值含 `/` 时按多级目录导入(`x-apifox-folder` 官方语义)
 - 默认会把已存在接口的目录同步成最新 `x-apifox-folder`(对应 Apifox 导入选项 `updateFolderOfChangedEndpoint`);关掉该开关则只更新接口内容,不迁移目录
+- 默认只增改不删除;开启 `deleteUnmatchedResources` 后同步变为镜像:同步前先拉取 Apifox 现有接口与模型,列出将被删除的条目并要求确认,确认后才带 `deleteUnmatchedResources` 导入。只在「整个工作区」全量同步时生效,单文件/单接口/勾选同步不会删除任何远端内容
 - 冲突策略可配:覆盖 / 自动合并 / 保留现有 / 新建
 - 同步完成后打开「同步结果」面板:导入计数按「接口 / 数据模型 / 目录 × 新增 / 更新 / 忽略 / 失败」成表,并列出本次同步的接口清单(名称 / 方法 / 路径 / 目录 / 源文件),支持排序、过滤与一键复制(TSV / Markdown);通知栏保留一行摘要,可点「查看结果表」重新打开面板(命令 `查看上次同步结果`)
 
@@ -234,6 +238,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 | `apifoxHelper.retryCount` | `2` | Apifox 请求失败重试次数(429/502/503/504、导入接口 403 互斥、瞬时网络错误);`0` 关闭,超时上限仍只约束单次请求 |
 | `apifoxHelper.rootFolderName` | 空 | 可选,所有接口目录放到该父目录下(自动创建);目录名可含 `/` 表示多级 |
 | `apifoxHelper.updateFolderOfChangedEndpoint` | `true` | 覆盖已存在接口时同步更新其目录(对应 Apifox 导入的「更新接口所在目录」);关闭后改 `@Tag`/`rootFolderName` 不会迁移已同步接口 |
+| `apifoxHelper.deleteUnmatchedResources` | `false` | 镜像同步:删除 Apifox 中「本次导入包里没有」的接口与数据模型(对应 import-openapi 的 `deleteUnmatchedResources`)。默认关闭只增改不删除;开启后仅在「整个工作区」全量同步时生效,且同步前会列出将删除的条目并要求确认 |
 | `apifoxHelper.schemaFolderId` | `0` | 可选,数据模型导入到该目录(填 Apifox 目录的数字 ID;目录查询接口已被 Apifox 下线,无法按名查找) |
 | `apifoxHelper.baseUrl` | `http://localhost:8080` | 「复制为 cURL」生成命令时使用的基础 URL(协议 + 主机 + 端口,不含路径) |
 | `apifoxHelper.openapiInfoVersion` | 空 | OpenAPI `info.version` 显式值(如 `2.1.0`);留空时自动读取工作区根 `pom.xml` 的 `<version>`(剔除 `-SNAPSHOT` 后缀),取不到则为 `1.0.0` |

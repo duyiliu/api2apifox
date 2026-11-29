@@ -51,6 +51,21 @@ api2apifox sync --project . --project-id 123456 --yes --retry-count 5 --format j
 - 每次重试都会写进 JSON 信封的 `warnings`（失败信封同样带上），并带上等待时长与依据，避免重试把耗时拉长却看起来毫无原因。
 - `401`/`404`/参数错误、`500`、业务码非 0 等确定性失败不重试；`Ctrl+C`（SIGINT）取消时不重试，立即以退出码 130 返回。
 
+### 删除传播（镜像同步）
+
+默认**只增改、不删除**：代码里删掉、但 Apifox 里还存在的接口/模型会一直留着。开启删除传播后，同步变为镜像——Apifox 会删除「项目里有、本次导入包里没有」的接口与数据模型。
+
+```bash
+API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
+  --delete-unmatched-resources --format json
+```
+
+- 开关：`--delete-unmatched-resources` / `--keep-unmatched-resources`（互斥），或配置键 `deleteUnmatchedResources`（默认 `false`）。
+- 执行前会先 `export-openapi` 只读导出远端快照，把将被删除的接口与模型清单打印到 **stderr**，并要求交互确认（非交互环境必须 `--yes`）。远端拉取失败时直接以退出码 5 失败，不会带着未知删除范围去导入。
+- 预览结果同时出现在 JSON 信封的 `result.deletions`（`endpoints[]` / `schemas[]` / `hasDeletions`）。
+- **只在「整个工作区」全量同步时生效**：`--file` / `--endpoint` 等局部同步会自动关闭删除（`warnings` 里会说明），否则会删掉这次没选中的接口。
+- `--dry-run` 仍然完全不联网：不预览、不导入。
+
 ## 同步结果报告页
 
 `sync` 真正写入 Apifox 后（含部分失败），会自动生成一份自包含 HTML 报告并用系统默认浏览器打开，与 VS Code 扩展的同步结果面板同源：汇总计数（新增/更新/忽略/失败）、错误与警告、可排序可过滤的接口清单，支持一键复制 TSV / Markdown。
@@ -117,6 +132,7 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
   "securityDocMode": "description",
   "rootFolderName": "",
   "updateFolderOfChangedEndpoint": true,
+  "deleteUnmatchedResources": false,
   "openapiInfoVersion": "2.1.0",
   "helperProperties": {
     "enabled": true,
@@ -127,6 +143,7 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 
 > `rootFolderName` 与 tag 值都可以含 `/`，导入后按多级目录创建（如 `专案工作站/营养性疾病专案`）。
 > `updateFolderOfChangedEndpoint` 默认 `true`：覆盖已存在接口时同步更新其目录；设为 `false` 则只更新接口内容、不迁移目录。
+> `deleteUnmatchedResources` 默认 `false`：只增改不删除。设为 `true` 后同步变为镜像，会删除 Apifox 中「本次导入包里没有」的接口与数据模型；仅在整个工作区全量同步时生效，执行前会先列出将删除的条目。
 >
 > `securityDocMode` 默认 `description`：接口鉴权注解（`@PreAuthorize`/`@SaCheckPermission`/`@Secured` 等，类级与方法级都列出、原文透传）追加到接口描述尾部；设为 `extension` 则改写为 OpenAPI 扩展字段 `x-permission`/`x-roles`。两种模式都不生成 `security`/`securitySchemes` 全局声明。
 

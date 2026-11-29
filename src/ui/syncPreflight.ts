@@ -1,3 +1,5 @@
+import { DeletionPreview } from "../openapi/deletionPreview";
+
 export interface SyncPreflightInput {
   teamName: string;
   projectName: string;
@@ -8,6 +10,8 @@ export interface SyncPreflightInput {
   schemaConflictBehavior: string;
   visibleChecked?: number;
   hiddenChecked?: number;
+  /** 删除传播预览;不传表示本次不删除任何远端资源 */
+  deletions?: DeletionPreview;
 }
 
 const CONFLICT_LABELS: Record<string, string> = {
@@ -44,5 +48,46 @@ export function buildSyncPreflightDetail(input: SyncPreflightInput): string {
     `接口冲突：${conflictBehaviorLabel(input.endpointConflictBehavior)}`,
     `模型冲突：${conflictBehaviorLabel(input.schemaConflictBehavior)}`
   );
+  if (input.deletions?.hasDeletions) {
+    lines.push(deletionPreviewLines(input.deletions).join("\n"));
+  }
   return lines.join("\n");
+}
+
+/** 单条删除清单最多展示多少项,超出只报总数(确认框不能长到看不见按钮) */
+export const DELETION_PREVIEW_MAX_ITEMS = 20;
+
+/**
+ * 删除清单的可读文本:确认框与 CLI 共用同一口径,避免两处措辞/计数不一致。
+ * 没有删除时不返回任何行,调用方也就不必显示空段落。
+ */
+export function deletionPreviewLines(deletions: DeletionPreview): string[] {
+  if (!deletions.hasDeletions) {
+    return [];
+  }
+  const lines = [
+    `⚠ 删除传播已开启：将删除 Apifox 中 ${deletions.endpoints.length} 个接口、${deletions.schemas.length} 个数据模型`,
+  ];
+  const endpointItems = deletions.endpoints
+    .slice(0, DELETION_PREVIEW_MAX_ITEMS)
+    .map((item) => `  - ${item.method} ${item.path}${item.summary ? `（${item.summary}）` : ""}`);
+  if (endpointItems.length) {
+    lines.push("将删除的接口：", ...endpointItems);
+    if (deletions.endpoints.length > endpointItems.length) {
+      lines.push(`  … 另有 ${deletions.endpoints.length - endpointItems.length} 个接口`);
+    }
+  }
+  const schemaItems = deletions.schemas.slice(0, DELETION_PREVIEW_MAX_ITEMS).map((item) => `  - ${item.name}`);
+  if (schemaItems.length) {
+    lines.push("将删除的数据模型：", ...schemaItems);
+    if (deletions.schemas.length > schemaItems.length) {
+      lines.push(`  … 另有 ${deletions.schemas.length - schemaItems.length} 个数据模型`);
+    }
+  }
+  return lines;
+}
+
+/** 删除清单的一句话摘要,用于通知栏/CLI 首行 */
+export function deletionPreviewSummary(deletions: DeletionPreview): string {
+  return `将删除 ${deletions.endpoints.length} 个接口、${deletions.schemas.length} 个数据模型`;
 }

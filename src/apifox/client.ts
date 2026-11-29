@@ -47,6 +47,21 @@ export interface ImportResult {
   endpoints?: ImportEndpointResult[];
 }
 
+/**
+ * 导出 OpenAPI 的选项。scope 决定导出范围；默认 ALL（整个项目、全部目录）。
+ * 文档:https://apifox-openapi.apifox.cn 「导出 OpenAPI/Swagger 格式数据」
+ */
+export interface ExportOpenapiOptions {
+  /** 导出范围;ALL 表示整个项目 */
+  scope?: { type: "ALL"; excludedByTags?: string[] };
+  /** 是否输出 Apifox 扩展字段;删除预览不需要,默认 false 让体积更小 */
+  includeApifoxExtensionProperties?: boolean;
+  /** 是否把目录写成 tags */
+  addFoldersToTags?: boolean;
+  oasVersion?: "3.0" | "3.1";
+  exportFormat?: "JSON" | "YAML";
+}
+
 export class ApifoxApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -233,6 +248,26 @@ export class ApifoxClient {
       result.endpoints = endpoints;
     }
     return result;
+  }
+
+  /**
+   * 导出项目当前的 OpenAPI 文档(只读)。
+   *
+   * 删除传播是破坏性操作,执行前必须知道「Apifox 现在有什么」;开放 API 没有
+   * 分页列出接口的端点,导出是唯一可用的只读快照。GET 语义的只读查询按幂等请求
+   * 处理:连接中途断开也可以安全重放。
+   */
+  async exportOpenapi(projectId: number, options: ExportOpenapiOptions = {}): Promise<unknown> {
+    const body = {
+      scope: options.scope ?? { type: "ALL" },
+      options: {
+        includeApifoxExtensionProperties: options.includeApifoxExtensionProperties ?? false,
+        addFoldersToTags: options.addFoldersToTags ?? false,
+      },
+      oasVersion: options.oasVersion ?? "3.0",
+      exportFormat: options.exportFormat ?? "JSON",
+    };
+    return this.request<unknown>("POST", `/v1/projects/${projectId}/export-openapi`, body, { idempotent: true });
   }
 
   /**

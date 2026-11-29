@@ -80,6 +80,7 @@ function config(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
     folderNameSource: "tag",
     rootFolderName: "",
     updateFolderOfChangedEndpoint: true,
+    deleteUnmatchedResources: false,
     schemaFolderId: 0,
     helperPropertiesEnabled: true,
     enumFieldDoc: false,
@@ -161,7 +162,7 @@ test("sync:请求体 input 是 spec 的 JSON 字符串(而非对象),options 独
   }
 });
 
-test("sync:deleteUnmatchedResources 恒为 false(不删除 Apifox 未匹配资源)", async () => {
+test("sync:未开启删除传播时 deleteUnmatchedResources=false(不删除 Apifox 未匹配资源)", async () => {
   const mock = await startMock();
   try {
     await syncProject({ config: config({ apiBaseUrl: mock.baseUrl }), token: "t", analyzed: analyzed() });

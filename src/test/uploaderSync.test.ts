@@ -55,12 +55,39 @@ test("refresh failure ends team selection with an error", async () => {
  assert.equal(await selectProject({listTeams: async () => { if (++calls > 1) throw new Error("refresh failed"); return [team]; }}), false);
  assert.ok(messages.some(s => s.includes("refresh failed")));
 });
-test("extension forwards invalid conflict values and omits deleteUnmatchedResources", async () => {
+test("extension forwards invalid conflict values and keeps deleteUnmatchedResources off by default", async () => {
  let options: any; const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
  const settings = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "INVALID", schemaConflictBehavior: "INVALID", updateFolderOfChangedEndpoint: true};
  await syncToApifox(client, settings, {spec: {}, endpoints: [{}], warnings: []});
  assert.equal(options.endpointOverwriteBehavior, "INVALID"); assert.equal(options.schemaOverwriteBehavior, "INVALID");
- assert.equal(Object.hasOwn(options, "deleteUnmatchedResources"), false);
+  // 未配置 deleteUnmatchedResources 时按关闭处理：不再依赖 Apifox 服务端默认值
+  assert.equal(options.deleteUnmatchedResources, false);
+});
+
+test("extension sends deleteUnmatchedResources=true only for workspace-scoped sync", async () => {
+  let options: any;
+  const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
+  const settings = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING", updateFolderOfChangedEndpoint: true, deleteUnmatchedResources: true};
+  const analyzed = {spec: {}, endpoints: [{}], warnings: []};
+
+  const workspace = await syncToApifox(client, settings, analyzed, {workspaceScope: true});
+  assert.equal(options.deleteUnmatchedResources, true);
+  assert.equal(workspace.deleteUnmatchedResources, true);
+
+  // 单文件/单接口/勾选等子集同步：打开删除会删掉没选中的接口，必须强制关闭
+  for (const scoped of [{workspaceScope: false}, {}]) {
+    const outcome = await syncToApifox(client, settings, analyzed, scoped);
+    assert.equal(options.deleteUnmatchedResources, false);
+    assert.equal(outcome.deleteUnmatchedResources, undefined);
+  }
+});
+
+test("extension: deleteUnmatchedResources 配置关闭时即使 workspaceScope 也不删除", async () => {
+  let options: any;
+  const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => {options = opts; return {counters: {}, errors: []};}};
+  const settings = {projectId: 10, schemaFolderId: 0, schemaFolderName: "", endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING", updateFolderOfChangedEndpoint: true, deleteUnmatchedResources: false};
+  await syncToApifox(client, settings, {spec: {}, endpoints: [{}], warnings: []}, {workspaceScope: true});
+  assert.equal(options.deleteUnmatchedResources, false);
 });
 
 test("clearing a token deletes it and getToken returns undefined", async () => {
