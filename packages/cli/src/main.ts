@@ -5,7 +5,10 @@ import { stdin, stdout } from "node:process";
 import { analyzeProject } from "../../../src/core/projectAnalyzer";
 import { ConfigOverrides, resolveConfig } from "../../../src/core/config";
 import { EndpointSummary, ProjectAnalysisResult, ResolvedConfigResult, SyncResult } from "../../../src/core/types";
-import { hasImportFailures, syncProject } from "../../../src/core/syncService";
+import { hasImportFailures, previewDeletions, syncProject } from "../../../src/core/syncService";
+import { resolveDeletionScope } from "../../../src/core/deletionScope";
+import { deletionPreviewLines, deletionPreviewSummary } from "../../../src/ui/syncPreflight";
+import { DeletionPreview } from "../../../src/openapi/deletionPreview";
 import { CliOptions, parseCliArgs } from "./args";
 import { CliError, toCliError } from "./errors";
 import { diagnosticMessages, FailureEnvelope, SuccessEnvelope, writeJson, writeText } from "./output";
@@ -103,20 +106,53 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           throw new CliError("INVALID_ARGUMENT", "--baseline / --check 仅用于 export 命令", 2);
         }
         validateSyncConfig(resolved, options);
+        const scope = scopeType(options);
+        // 删除传播只在「整个工作区 + 默认扫描范围」时生效:子集同步或 --include/--exclude
+        // 收窄扫描都会让 Apifox 把范围外仍存在的接口当成未匹配删除,必须显式关闭。
+        const deletionScope = resolveDeletionScope({
+          requested: options.deleteUnmatchedResources ?? resolved.config.deleteUnmatchedResources,
+          scopeType: scope,
+          include: resolved.config.include,
+          exclude: resolved.config.exclude,
+        });
+        const deleting = deletionScope.enabled;
+        const deletionNotice = deletionScope.notice;
+        // 开关被守卫关掉必须让人看见:否则「配置开着却没删」会被误读成功能失效
+        if (deletionNotice) {
+          process.stderr.write(`api2apifox: ${deletionNotice}\n`);
+        }
+        let deletions: DeletionPreview | undefined;
+        // dry-run 承诺「不联网」:不预览、不导入
+        if (deleting && !options.dryRun) {
+          // 破坏性操作前必须给出「将删除什么」:拉不到远端就失败,不带着未知范围去删
+          deletions = await previewDeletions({
+            config: resolved.config,
+            token: resolved.token ?? "",
+            analyzed,
+            signal: controller.signal,
+            onRetry: (events) => retries.push(...events),
+          });
+        }
         if (!options.dryRun) {
-          await confirmSync(resolved, analyzed, options);
+          await confirmSync(resolved, analyzed, options, deletions);
         }
         const synced = await syncProject({
           config: resolved.config,
           token: resolved.token ?? "",
           analyzed,
           dryRun: options.dryRun,
-          scopeType: scopeType(options),
+          deleteUnmatchedResources: options.deleteUnmatchedResources,
+          deletions,
+          scopeType: scope,
           signal: controller.signal,
           onRetry: (events) => retries.push(...events),
         });
-        result = synced;
-        warnings = analyzed.warnings;
+        result = {
+          ...synced,
+          ...(deletions ? { deletions } : {}),
+          ...(deletionNotice ? { notices: [deletionNotice] } : {}),
+        };
+        warnings = [...analyzed.warnings, ...(deletionNotice ? [deletionNotice] : [])];
         // 真实同步落地后生成浏览器报告页(部分失败也要展示,便于排查);--no-report 可关闭
         if (!options.dryRun && !options.noReport) {
           const reportPath = await writeReportAndOpen(buildCliSyncReport({ synced, analyzed, resolved }));
@@ -320,15 +356,35 @@ function validateSyncConfig(resolved: ResolvedConfigResult, options: CliOptions)
 async function confirmSync(
   resolved: ResolvedConfigResult,
   analyzed: ProjectAnalysisResult,
-  options: CliOptions
+  options: CliOptions,
+  deletions?: DeletionPreview
 ): Promise<void> {
+  const destructive = deletions?.hasDeletions === true;
+  // 删除清单必须先落到 stderr:即使调用方带了 --yes,也要能在日志里看到到底删了什么
+  if (destructive) {
+    for (const line of deletionPreviewLines(deletions!)) {
+      process.stderr.write(`${line}\n`);
+    }
+  } else if (deletions) {
+    // 空预览同样是结论:镜像同步会开启,但这次没有东西会被删
+    process.stderr.write("删除传播已开启:本次没有将被删除的接口或数据模型\n");
+  }
   if (options.yes) {
     return;
   }
   if (!stdin.isTTY || !stdout.isTTY) {
-    throw new CliError("CONFIRMATION_REQUIRED", "非交互环境执行同步必须显式传入 --yes", 2);
+    throw new CliError(
+      "CONFIRMATION_REQUIRED",
+      destructive
+        ? "非交互环境执行删除传播必须显式传入 --yes(删除清单见 stderr)"
+        : "非交互环境执行同步必须显式传入 --yes",
+      2
+    );
   }
-  const prompt = `将 ${analyzed.endpoints.length} 个接口同步到 Apifox 项目 ${resolved.config.projectId}，继续？ [y/N] `;
+  const prompt = destructive
+    ? `将 ${analyzed.endpoints.length} 个接口同步到 Apifox 项目 ${resolved.config.projectId}，` +
+      `并${deletionPreviewSummary(deletions!)}（不可撤销），继续？ [y/N] `
+    : `将 ${analyzed.endpoints.length} 个接口同步到 Apifox 项目 ${resolved.config.projectId}，继续？ [y/N] `;
   const rl = readline.createInterface({ input: stdin, output: stdout });
   try {
     const answer = (await rl.question(prompt)).trim().toLowerCase();
@@ -369,6 +425,7 @@ function configOverrides(options: CliOptions): ConfigOverrides {
     timeoutMs: options.timeoutMs,
     retryCount: options.retryCount,
     updateFolderOfChangedEndpoint: options.updateFolderOfChangedEndpoint,
+    deleteUnmatchedResources: options.deleteUnmatchedResources,
     openapiInfoVersion: options.openapiInfoVersion,
   };
 }
@@ -439,12 +496,13 @@ function formatTextResult(command: CliOptions["command"], result: unknown, warni
     return `OpenAPI 已导出到 ${value.output}，共 ${value.endpointCount} 个接口${warningText}`;
   }
   if (command === "sync") {
-    const sync = result as unknown as SyncResult & { reportPath?: string };
+    const sync = result as unknown as SyncResult & { reportPath?: string; deletions?: DeletionPreview };
     const base = sync.dryRun
       ? `同步预检完成:项目 ${sync.target.projectId}，${sync.scope.endpointCount} 个接口，未写入 Apifox`
       : `同步完成:项目 ${sync.target.projectId}，${sync.scope.endpointCount} 个接口`;
     const reportText = sync.reportPath ? `\n同步报告:${sync.reportPath}` : "";
-    return `${base}${reportText}${warningText}`;
+    const deletionText = sync.deletions?.hasDeletions ? `\n${deletionPreviewSummary(sync.deletions)}` : "";
+    return `${base}${deletionText}${reportText}${warningText}`;
   }
   return `${JSON.stringify(result, null, 2)}${warningText}`;
 }
@@ -585,6 +643,8 @@ ${COMMON_HELP}
   --schema-conflict <模式>   数据模型冲突处理：取值同上
   --update-folder           覆盖已存在接口时同步更新其目录（默认开启）
   --no-update-folder        保持已存在接口的原目录，不随 tag/rootFolderName 迁移
+  --delete-unmatched-resources  镜像同步：删除 Apifox 中「本次导入数据里不存在」的接口与数据模型
+  --keep-unmatched-resources    只增改不删除（默认；覆盖配置文件里的开关）
   --timeout-ms <ms>         等待上限，默认 300000；首次全量导入偏慢，可调大
   --retry-count <n>         失败重试次数，默认 2（429/502/503/504、导入 403 互斥、瞬时网络错误）；0 关闭
 ${FILTER_HELP}
@@ -592,6 +652,10 @@ ${HELP_FLAG}
 
 ${FILTER_NOTE}
   --timeout-ms 只约束单次尝试；重试的退避等待（1s、3s）不计入该上限，总耗时另计。
+  --delete-unmatched-resources 是破坏性操作：同步前会先拉取 Apifox 现有接口与模型，把将被删除的清单
+  打印到 stderr 并要求确认；远端拉不到时直接失败。它只在「整个工作区 + 默认扫描范围」时生效，
+  --file / --endpoint 等局部同步、以及用 --include / --exclude 收窄扫描范围的同步都会自动关闭删除。
+  对应配置键 deleteUnmatchedResources（默认 false）。
   返回 REQUEST_TIMEOUT 表示本地已停止等待，服务端可能仍在导入：请先查询目标项目确认结果，不要立即重试。`;
     case "config":
       return `api2apifox config [options]

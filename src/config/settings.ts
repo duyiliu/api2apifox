@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { DEFAULT_SCAN_EXCLUDE, DEFAULT_SCAN_INCLUDE } from "../core/deletionScope";
 
 export interface ApifoxSettings {
   projectId: number;
@@ -18,6 +19,11 @@ export interface ApifoxSettings {
   rootFolderName: string;
   /** 覆盖已存在接口时,是否按 x-apifox-folder 同步更新其目录(默认 true) */
   updateFolderOfChangedEndpoint: boolean;
+  /**
+   * 是否让 Apifox 删除「已存在但本次导入数据里没有」的接口与数据模型(默认 false)。
+   * 开启后同步变为镜像:同步前必须展示删除清单并显式确认。
+   */
+  deleteUnmatchedResources: boolean;
   /** 可选:数据模型导入到该目录(数字 ID,Apifox 已不支持按名查找) */
   schemaFolderId: number;
   /** @deprecated 已废弃:Apifox 下线了目录查询接口,请改用 schemaFolderId */
@@ -53,13 +59,15 @@ export function getSettings(): ApifoxSettings {
     apiBaseUrl: cfg.get<string>("apiBaseUrl", "https://api.apifox.com"),
     endpointConflictBehavior: cfg.get<string>("endpointConflictBehavior", "OVERWRITE_EXISTING"),
     schemaConflictBehavior: cfg.get<string>("schemaConflictBehavior", "OVERWRITE_EXISTING"),
-    include: cfg.get<string[]>("include", ["**/src/main/java/**/*.java"]),
-    exclude: cfg.get<string[]>("exclude", ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"]),
+    // 默认值与删除传播的范围守卫同源:各自写一份会让「默认范围」的定义悄悄分叉
+    include: cfg.get<string[]>("include", [...DEFAULT_SCAN_INCLUDE]),
+    exclude: cfg.get<string[]>("exclude", [...DEFAULT_SCAN_EXCLUDE]),
     exportPath: cfg.get<string>("exportPath", "openapi.gen.json"),
     pageTypeStyle: cfg.get<"mybatis-plus" | "spring-data">("pageTypeStyle", "mybatis-plus"),
     folderNameSource: cfg.get<"tag" | "controller">("folderNameSource", "tag"),
     rootFolderName: cfg.get<string>("rootFolderName", ""),
     updateFolderOfChangedEndpoint: cfg.get<boolean>("updateFolderOfChangedEndpoint", true),
+    deleteUnmatchedResources: cfg.get<boolean>("deleteUnmatchedResources", false),
     schemaFolderId: cfg.get<number>("schemaFolderId", 0),
     schemaFolderName: cfg.get<string>("schemaFolderName", ""),
     helperProperties: cfg.get<boolean>("helperProperties.enabled", true),

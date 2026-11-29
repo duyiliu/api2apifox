@@ -12,6 +12,7 @@ import {
 import { getToken, setToken } from "../config/secret";
 import { saveProjectId, ApifoxSettings } from "../config/settings";
 import { AnalyzeOutput } from "../pipeline";
+import { resolveDeletionScope } from "../core/deletionScope";
 
 export const TOKEN_HELP_URL = "https://apifox.com/help/settings/personal-access-token";
 
@@ -254,6 +255,8 @@ export interface SyncOutcome {
   endpoints: ImportEndpointResult[];
   /** 本次同步实际发生的重试（空数组表示一次成功） */
   retries: RetryEvent[];
+  /** 本次导入是否会删除未匹配资源(仅整个工作区全量同步才可能为 true) */
+  deleteUnmatchedResources?: boolean;
 }
 
 /**
@@ -268,12 +271,27 @@ export interface SyncOutcome {
 export async function syncToApifox(
   client: ApifoxClient,
   settings: ApifoxSettings,
-  analyzed: AnalyzeOutput
+  analyzed: AnalyzeOutput,
+  /**
+   * 本次同步是否覆盖整个工作区。删除传播按「项目里没有匹配」判定,
+   * 用子集(单文件/单接口/勾选)同步时打开它会把没选中的接口一起删掉,
+   * 因此非全量范围一律不删除。
+   */
+  options: { workspaceScope?: boolean } = {}
 ): Promise<SyncOutcome> {
   const { spec, endpoints, warnings } = analyzed;
   if (!endpoints.length) {
     return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [], retries: [] };
   }
+  // 与 CLI 共用同一个守卫:扫描范围被 apifoxHelper.include/exclude 收窄时,
+  // 虽然仍是「整个工作区」命令,实际只覆盖了部分源码,删除会连范围外的接口一起清掉。
+  const scopeGuard = resolveDeletionScope({
+    requested: settings.deleteUnmatchedResources === true,
+    scopeType: options.workspaceScope === true ? "workspace" : "selection",
+    include: settings.include,
+    exclude: settings.exclude,
+  });
+  const deleteUnmatchedResources = scopeGuard.enabled;
 
   const result = await vscode.window.withProgress(
     {
@@ -299,6 +317,7 @@ export async function syncToApifox(
         targetSchemaFolderId: schemaFolderId,
         endpointOverwriteBehavior: settings.endpointConflictBehavior as never,
         schemaOverwriteBehavior: settings.schemaConflictBehavior as never,
+        deleteUnmatchedResources,
         updateFolderOfChangedEndpoint: settings.updateFolderOfChangedEndpoint,
       });
     }
@@ -311,6 +330,7 @@ export async function syncToApifox(
     errors: result.errors,
     endpoints: result.endpoints ?? [],
     retries: client.retryEvents,
+    ...(deleteUnmatchedResources ? { deleteUnmatchedResources } : {}),
   };
 }
 

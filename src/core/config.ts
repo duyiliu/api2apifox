@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ConfigSource, ConflictBehavior, Diagnostic, ResolvedConfig, ResolvedConfigResult } from "./types";
+import { DEFAULT_SCAN_EXCLUDE, DEFAULT_SCAN_INCLUDE } from "./deletionScope";
 
-const DEFAULT_INCLUDE = ["**/src/main/java/**/*.java"];
-const DEFAULT_EXCLUDE = ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"];
+// 默认扫描范围只有一处定义:删除传播的范围守卫要拿它判断「是否被 include/exclude 收窄」
+const DEFAULT_INCLUDE = DEFAULT_SCAN_INCLUDE;
+const DEFAULT_EXCLUDE = DEFAULT_SCAN_EXCLUDE;
 const CONFLICT_BEHAVIORS: ConflictBehavior[] = ["OVERWRITE_EXISTING", "AUTO_MERGE", "KEEP_EXISTING", "CREATE_NEW"];
 
 interface FileConfig {
@@ -20,6 +22,7 @@ interface FileConfig {
   folderNameSource?: unknown;
   rootFolderName?: unknown;
   updateFolderOfChangedEndpoint?: unknown;
+  deleteUnmatchedResources?: unknown;
   schemaFolderId?: unknown;
   helperProperties?: unknown;
   securityDocMode?: unknown;
@@ -48,6 +51,7 @@ export interface ConfigOverrides {
   folderNameSource?: "tag" | "controller";
   rootFolderName?: string;
   updateFolderOfChangedEndpoint?: boolean;
+  deleteUnmatchedResources?: boolean;
   schemaFolderId?: number;
   helperPropertiesEnabled?: boolean;
   enumFieldDoc?: boolean;
@@ -111,6 +115,8 @@ export function resolveConfig(
     // 默认同步目录:改 tag/rootFolderName 后,已存在接口的目录也跟着迁移
     // (对应 Apifox 导入选项 updateFolderOfChangedEndpoint)
     updateFolderOfChangedEndpoint: true,
+    // 默认只增改不删除:删除传播是破坏性操作,必须显式开启并先看删除预览
+    deleteUnmatchedResources: false,
     schemaFolderId: 0,
     helperPropertiesEnabled: true,
     enumFieldDoc: false,
@@ -148,6 +154,7 @@ export function resolveConfig(
   applyFile(config, sources, "folderNameSource", enumValue(fileConfig.folderNameSource, "folderNameSource", ["tag", "controller"], diagnostics), fileSource);
   applyFile(config, sources, "rootFolderName", stringValue(fileConfig.rootFolderName, "rootFolderName", diagnostics), fileSource);
   applyFile(config, sources, "updateFolderOfChangedEndpoint", booleanValue(fileConfig.updateFolderOfChangedEndpoint, "updateFolderOfChangedEndpoint", diagnostics), fileSource);
+  applyFile(config, sources, "deleteUnmatchedResources", booleanValue(fileConfig.deleteUnmatchedResources, "deleteUnmatchedResources", diagnostics), fileSource);
   applyFile(config, sources, "schemaFolderId", numberValue(fileConfig.schemaFolderId, "schemaFolderId", diagnostics), fileSource);
   applyFile(config, sources, "helperPropertiesEnabled", booleanValue(helper.enabled, "helperProperties.enabled", diagnostics), fileSource);
   applyFile(config, sources, "enumFieldDoc", booleanValue(helper.enumFieldDoc, "helperProperties.enumFieldDoc", diagnostics), fileSource);
@@ -223,6 +230,7 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "folderNameSource",
     "rootFolderName",
     "updateFolderOfChangedEndpoint",
+    "deleteUnmatchedResources",
     "schemaFolderId",
     "helperProperties",
     "securityDocMode",

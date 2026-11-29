@@ -445,6 +445,11 @@
           "default": true,
           "description": "覆盖已存在的接口时,同步更新其所在目录(对应 Apifox 导入的「更新接口所在目录」)。关闭后,改 @Tag/rootFolderName 不会迁移已同步接口的目录。"
         },
+        "apifoxHelper.deleteUnmatchedResources": {
+          "type": "boolean",
+          "default": false,
+          "description": "镜像同步:让 Apifox 删除「项目中已存在、但本次导入的接口与数据模型中不存在」的条目(对应 import-openapi 的 deleteUnmatchedResources)。默认关闭,只增改不删除。开启后仅在「整个工作区 + 默认扫描范围」时生效(用 apifoxHelper.include/exclude 收窄扫描时自动关闭),且同步前会先拉取远端清单、列出将被删除的接口与数据模型并要求确认;--file/--endpoint 等局部同步不会删除任何内容。"
+        },
         "apifoxHelper.schemaFolderId": {
           "type": "number",
           "default": 0,

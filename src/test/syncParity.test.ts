@@ -5,9 +5,9 @@
  * AnalyzeOutput + 等价配置分别驱动两条路径，直接 diff 它们发给 Apifox 的 options 对象。
  *
  * 已知差异（本次测试锁定的基线，见报告"已知限制"）：
- *  - CLI 显式传 deleteUnmatchedResources:false；扩展侧不传该键，依赖 Apifox 服务端默认值。
- *    若服务端默认值变化，扩展会开始删除未匹配资源 —— 这是真实的数据风险，
- *    因此本用例把这个差异显式断言出来，而不是假装一致。
+ *  - Issue #20 之后两条路径都**显式**传 deleteUnmatchedResources（默认 false）。
+ *    此前扩展侧不传该键、依赖 Apifox 服务端默认值，一旦服务端默认值变化就会
+ *    开始删除未匹配资源；现在两条路径都有本地硬保护，差异被消除。
  */
 
 import assert from "node:assert/strict";
@@ -82,6 +82,7 @@ function config(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
     folderNameSource: "tag",
     rootFolderName: "",
     updateFolderOfChangedEndpoint: true,
+    deleteUnmatchedResources: false,
     schemaFolderId: 0,
     helperPropertiesEnabled: true,
     enumFieldDoc: false,
@@ -124,6 +125,7 @@ function settingsOf(cfg: ResolvedConfig) {
     schemaFolderId: cfg.schemaFolderId,
     schemaFolderName: "",
     updateFolderOfChangedEndpoint: cfg.updateFolderOfChangedEndpoint,
+    deleteUnmatchedResources: cfg.deleteUnmatchedResources,
     include: cfg.include,
     exclude: cfg.exclude,
   } as never;
@@ -204,15 +206,13 @@ test("G3 一致性：schemaFolderId=0 时两条路径都省略该键（放模型
   assert.equal(ext.options.targetSchemaFolderId, undefined);
 });
 
-test("G3 已知差异：CLI 显式 deleteUnmatchedResources=false，扩展侧不传该键", async () => {
+test("G3 一致性：两条路径都显式传 deleteUnmatchedResources=false（默认不删除）", async () => {
   const cfg = config();
   const cli = await captureCli(cfg);
   const ext = await captureExtension(cfg);
-  // CLI 侧有硬保护
+  // 两条路径都有本地硬保护，不再依赖 Apifox 服务端默认值
   assert.equal(cli.options.deleteUnmatchedResources, false);
-  // 扩展侧当前不传（依赖 Apifox 服务端默认）。此处断言当前事实，
-  // 若后续为扩展补齐该键，本用例会失败并提示同步更新覆盖矩阵。
-  assert.equal(Object.prototype.hasOwnProperty.call(ext.options, "deleteUnmatchedResources"), false);
+  assert.equal(ext.options.deleteUnmatchedResources, false);
 });
 
 test("G3 一致性：两路径请求头形状相同（版本头 + Bearer）", async () => {

@@ -2,7 +2,7 @@
  * G1：CLI 真实同步路径集成测试（mock Apifox server，不触真实 api.apifox.com）。
  *
  * 覆盖矩阵 G1 的五种结局：成功 / 401 鉴权 / 网络拒绝 / 部分失败 / 超时，
- * 并锁定请求体里的同步参数（deleteUnmatchedResources 恒 false、冲突策略透传）。
+ * 并锁定请求体里的同步参数（默认 deleteUnmatchedResources=false、冲突策略透传）。
  *
  * 为什么用异步 spawn 而非 spawnSync：mock server 与 CLI 在同一进程内，
  * spawnSync 会阻塞事件循环，server 永远无法响应。
@@ -325,7 +325,7 @@ test("G1-1 sync 请求体携带 deleteUnmatchedResources=false 与冲突策略",
     );
     assert.equal(result.status, 0, result.stderr);
     const { body } = mock.requests[0];
-    // 删除未匹配资源会把 Apifox 里手工维护的接口一起删掉，必须恒为 false
+    // 默认不删除：删除未匹配资源会把 Apifox 里手工维护的接口一起删掉（显式开关见 deleteUnmatched.test.js）
     assert.equal(body.options.deleteUnmatchedResources, false);
     assert.equal(body.options.endpointOverwriteBehavior, "KEEP_EXISTING");
     assert.equal(body.options.schemaOverwriteBehavior, "CREATE_NEW");

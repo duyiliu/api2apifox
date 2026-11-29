@@ -91,6 +91,8 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 | `--schema-conflict <策略>` | 数据模型冲突策略，取值同上 |
 | `--update-folder` | 覆盖已存在接口时同步更新其目录（默认开启） |
 | `--no-update-folder` | 保持已存在接口的原目录，不随 tag/rootFolderName 迁移 |
+| `--delete-unmatched-resources` | 镜像同步：删除 Apifox 中「本次导入包里没有」的接口与数据模型（仅整个工作区 + 默认扫描范围时生效，执行前预览并要求确认） |
+| `--keep-unmatched-resources` | 只增改不删除（默认；覆盖配置文件里开启的开关） |
 | `--retry-count <n>` | 失败重试次数，默认 2；`0` 关闭 |
 
 ```bash
@@ -123,6 +125,7 @@ api2apifox config --project . --format json
   "securityDocMode": "description",
   "rootFolderName": "",
   "updateFolderOfChangedEndpoint": true,
+  "deleteUnmatchedResources": false,
   "openapiInfoVersion": "2.1.0",
   "helperProperties": {
     "enabled": true,
@@ -174,7 +177,8 @@ api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**
 - sync 发送的是**当前筛选范围的 OpenAPI 导入包**，由 Apifox 执行首次全量导入；不是逐接口上传。
 - 单接口 / 单文件同步只包含对应范围的接口与类型引用，不触碰同项目其他接口。
 - 全量同步按 `endpointConflictBehavior` / `schemaConflictBehavior` 处理同名资源，默认覆盖。
-- `deleteUnmatchedResources` 固定为 `false`：代码里删掉的接口/模型不会从 Apifox 删除，这是有意设计。
+- `deleteUnmatchedResources` 默认 `false`：代码里删掉的接口/模型不会从 Apifox 删除。
+- 镜像同步（破坏性）：`--delete-unmatched-resources`（配置键 `deleteUnmatchedResources`）让 Apifox 删除「项目里有、本次导入包里没有」的接口与数据模型。同步前先 `export-openapi` 只读导出远端快照，把将删除的清单打到 stderr 并要求确认；远端拉取失败即中止，不会继续导入。`--keep-unmatched-resources` 可覆盖配置文件里的开关。仅在「整个工作区 + 默认扫描范围」时生效——`--file` / `--endpoint` 局部同步，以及用 `--include` / `--exclude` 收窄扫描范围的同步都会自动关闭删除（结果 `warnings` 与 stderr 里会说明），避免删掉没覆盖到的接口与模型。
 - 非交互环境必须显式 `--yes`；没有 `--yes` 会快速失败（`CONFIRMATION_REQUIRED`），不会挂起等待输入。
 - Token 只走环境变量或一次性参数，不写入配置文件、不写入日志。
 - `REQUEST_TIMEOUT` 只代表本地停止等待，Apifox 服务端可能仍在导入；**不要立即重试**，先查询目标项目确认结果。首次全量导入可能超过 1 分钟，可用 `--timeout-ms` 调大。
