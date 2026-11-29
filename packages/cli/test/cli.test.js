@@ -58,8 +58,8 @@ test("scan JSON 输出单一成功信封", () => {
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.ok, true);
   assert.equal(payload.command, "scan");
-  assert.equal(payload.result.scannedFiles, 19);
-  assert.equal(payload.result.endpointCount, 25);
+  assert.equal(payload.result.scannedFiles, 21);
+  assert.equal(payload.result.endpointCount, 26);
 });
 
 test("endpoint 筛选只返回目标接口", () => {

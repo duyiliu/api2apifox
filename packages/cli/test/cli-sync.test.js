@@ -94,7 +94,7 @@ test("G1-1 sync --yes 成功后 exit 0，返回 Apifox counters", async () => {
     assert.equal(payload.result.dryRun, false);
     assert.equal(payload.result.target.projectId, 4242);
     assert.equal(payload.result.scope.type, "workspace");
-    assert.equal(payload.result.scope.endpointCount, 25);
+    assert.equal(payload.result.scope.endpointCount, 26);
     assert.deepEqual(payload.result.counters, {
       endpointCreated: 25,
       endpointFolderCreated: 3,
@@ -333,7 +333,7 @@ test("G1-1 sync 请求体携带 deleteUnmatchedResources=false 与冲突策略",
     // input 必须是可解析的 OpenAPI 3.0.3 文档
     const spec = JSON.parse(body.input);
     assert.equal(spec.openapi, "3.0.3");
-    assert.equal(Object.keys(spec.paths).length, 18); // sample 中 25 个接口去重后 18 个 method+path
+    assert.equal(Object.keys(spec.paths).length, 19); // sample 中 26 个接口去重后 19 个 method+path
   } finally {
     await mock.close();
   }
