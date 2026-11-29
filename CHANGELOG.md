@@ -19,6 +19,7 @@
 
 ### Fixed
 - `.gitattributes` 只将 `runtime/*.cjs` 标记为二进制，`release.json` 恢复文本以便 diff 可读
+- 条目数超 65535 的 fat jar 不再静默截断依赖类型索引（#52）：central directory 改为解析到目录区耗尽为止，不再受 EOCD 的 16 位条目数限制；同时识别 zip64 EOCD locator/record（`PK\x06\x07`/`PK\x06\x06`）读取真实条目数与 8 位 cd 尺寸/偏移。条目数与声明不一致、或 central directory 中途签名不符/记录被截断时，`warnings` 给出可定位的告警（含 jar 路径、实际/声明条数、中断原因与「zip64 或文件损坏?」提示）；条目数小于 65535 的既有 jar 索引结果与告警均不变
 
 ## 0.4.0 (2026-11-04)
 
