@@ -15,6 +15,11 @@ export interface ApifoxSettings {
   pageTypeStyle: "mybatis-plus" | "spring-data";
   /** 接口目录命名来源:@Tag 还是 Controller 类名 */
   folderNameSource: "tag" | "controller";
+  /**
+   * 是否解析 Spring 6 声明式 HTTP 客户端(@HttpExchange + @GetExchange/...),默认关。
+   * 它是出站调用契约而非服务端接口;开启后产出的接口目录带 client: 前缀与服务端 API 区分。
+   */
+  includeHttpExchange: boolean;
   /** 可选:所有目录放到该父目录下(不存在则创建) */
   rootFolderName: string;
   /** 覆盖已存在接口时,是否按 x-apifox-folder 同步更新其目录(默认 true) */
@@ -70,6 +75,7 @@ export function getSettings(): ApifoxSettings {
     exportPath: cfg.get<string>("exportPath", "openapi.gen.json"),
     pageTypeStyle: cfg.get<"mybatis-plus" | "spring-data">("pageTypeStyle", "mybatis-plus"),
     folderNameSource: cfg.get<"tag" | "controller">("folderNameSource", "tag"),
+    includeHttpExchange: cfg.get<boolean>("includeHttpExchange", false),
     rootFolderName: cfg.get<string>("rootFolderName", ""),
     updateFolderOfChangedEndpoint: cfg.get<boolean>("updateFolderOfChangedEndpoint", true),
     deleteUnmatchedResources: cfg.get<boolean>("deleteUnmatchedResources", false),

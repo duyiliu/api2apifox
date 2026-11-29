@@ -114,7 +114,7 @@ export interface SecurityRequirement {
 }
 
 /** 接口来源风格 */
-export type EndpointFlavor = "spring-mvc" | "jaxrs" | "feign" | "actuator";
+export type EndpointFlavor = "spring-mvc" | "jaxrs" | "feign" | "actuator" | "http-exchange";
 
 /**
  * Spring 映射注解(@RequestMapping 及 @GetMapping 等派生注解)的 params/headers 条件。

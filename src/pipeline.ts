@@ -189,6 +189,8 @@ export interface AnalyzeOptions {
    * off(默认)仅告警;description 把条件写进保留端点描述;query 再把可解析条件提升为 required 参数。
    */
   conditionDocMode?: ConditionDocMode;
+  /** 是否解析 Spring 6 声明式 HTTP 客户端(@HttpExchange + @GetExchange/...),默认关。 */
+  includeHttpExchange?: boolean;
   /** 接口路径前缀(按 Controller 源文件取所属模块);未命中或为空时不拼接(与旧行为一致) */
   pathPrefixOf?: (fsPath: string) => string;
   /** 前缀来源与解析失败(如 `已应用 context-path=/api-xxx（application.yml）`),并入 warnings 让用户可见 */
@@ -293,7 +295,7 @@ function run(files: SourceFile[], options: AnalyzeOptions, endpointFilter?: (ep:
   const parsed = files.map((f) => parseJava(f.fsPath, f.content));
   const index = buildIndex(parsed);
   index.jarLookup = options.jarLookup;
-  const parseResult = parseControllers(parsed, options.rules, index);
+  const parseResult = parseControllers(parsed, options.rules, index, { includeHttpExchange: options.includeHttpExchange });
   const deduped = dedupeEndpointsWithDropped(parseResult.endpoints);
   const all = applyPathPrefix(applyConditionDoc(deduped.kept, deduped.dropped, options.conditionDocMode), options.pathPrefixOf);
   const kept = endpointFilter ? all.filter(endpointFilter) : all;
@@ -342,6 +344,7 @@ function optionsCacheKey(opts: AnalyzeOptions): string {
     opts.enumFieldDoc ?? false,
     opts.securityDocMode ?? "",
     opts.conditionDocMode ?? "",
+    String(opts.includeHttpExchange ?? false),
     (opts.pathPrefixWarnings ?? []).join("\u0000"),
     opts.cacheKey ?? "",
     opts.rules
@@ -434,7 +437,7 @@ export class AnalyzeCache {
     }
     const index = buildIndex(parsed);
     index.jarLookup = opts.jarLookup;
-    const parseResult = parseControllers(parsed, opts.rules, index);
+    const parseResult = parseControllers(parsed, opts.rules, index, { includeHttpExchange: opts.includeHttpExchange });
     const deduped = dedupeEndpointsWithDropped(parseResult.endpoints);
     const all = applyPathPrefix(applyConditionDoc(deduped.kept, deduped.dropped, opts.conditionDocMode), opts.pathPrefixOf);
     const kept = endpointFilter ? all.filter(endpointFilter) : all;
