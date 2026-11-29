@@ -20,6 +20,15 @@ import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDepende
 import { createGitEntryProbe, findNestedCheckoutRoot, isInHiddenDirectory, isSkippedCheckout } from "./java/scanScope";
 import { buildSyncPreflightDetail, syncTargetLabel } from "./ui/syncPreflight";
 import { buildSyncReport, projectWebUrl } from "./ui/syncResult";
+import { filterSpecToEndpoints } from "./openapi/specSubset";
+import {
+  checkedKeyOf,
+  folderKeyOfEndpoint,
+  folderOfFile,
+  groupEndpointsByFolder,
+  projectFoldersOf,
+  WorkspaceFolderLike,
+} from "./core/projectScope";
 
 const cache = new AnalyzeCache();
 
@@ -283,12 +292,20 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   });
 
-  // pom.xml 路径列表缓存:新增/删除/改名时失效(避免新模块依赖漏识别)
-  const pomWatcher = vscode.workspace.createFileSystemWatcher("**/pom.xml");
+  // pom.xml / build.gradle 路径列表缓存:新增/删除/改名时失效(避免新模块依赖漏识别);
+  // 标记文件出现/消失也会改变「可绑定项目的文件夹」判定与树分组,一并刷新
+  const pomWatcher = vscode.workspace.createFileSystemWatcher("**/{pom.xml,build.gradle,build.gradle.kts}");
+  const invalidateMarkers = () => {
+    invalidatePomFilesCache();
+    scopedFoldersCache = undefined;
+    clearTimeout(saveRefreshTimer);
+    saveRefreshTimer = setTimeout(() => refreshApiTreeIfVisible(), 800);
+  };
   context.subscriptions.push(
     pomWatcher,
-    pomWatcher.onDidCreate(invalidatePomFilesCache),
-    pomWatcher.onDidDelete(invalidatePomFilesCache)
+    pomWatcher.onDidCreate(invalidateMarkers),
+    pomWatcher.onDidDelete(invalidateMarkers),
+    pomWatcher.onDidChange(invalidatePomFilesCache)
   );
 
   // .apifox-helper.properties 的新增/修改/删除都会改变字段规则与目录规则;
@@ -307,22 +324,55 @@ export function activate(context: vscode.ExtensionContext): void {
     propsWatcher.onDidDelete(invalidateHelperProps)
   );
 
-  const makeClient = async (): Promise<ApifoxClient | undefined> => {
-    const settings = getSettings();
+  /** 多根工作区中需独立绑定的工作区文件夹(含 pom.xml/build.gradle 的工程根);
+   *  结果按「文件夹集合」缓存,树重建/勾选循环里频繁调用不重复 stat */
+  let scopedFoldersCache: { key: string; folders: vscode.WorkspaceFolder[] } | undefined;
+  const scopedFolders = (): vscode.WorkspaceFolder[] => {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const key = folders.map((f) => f.uri.fsPath).join("\n");
+    if (scopedFoldersCache?.key === key) {
+      return scopedFoldersCache.folders;
+    }
+    const markers = new Set(
+      projectFoldersOf(folders, (p) => fs.existsSync(p)).map((f) => f.uri.fsPath)
+    );
+    const result = folders.filter((f) => markers.has(f.uri.fsPath));
+    scopedFoldersCache = { key, folders: result };
+    return result;
+  };
+
+  const isMultiRootScoped = () => scopedFolders().length > 0;
+
+  /** 接口所属的项目作用域文件夹;不在受管文件夹下返回 undefined(走工作区级绑定) */
+  const scopeFolderOf = (rootKey: string | undefined): vscode.WorkspaceFolder | undefined =>
+    scopedFolders().find((f) => f.uri.fsPath.replace(/\\/g, "/").replace(/\/+$/, "") === rootKey);
+
+  /**
+   * 解析一次同步的目标设置:folderUri 给定时按文件夹作用域读 projectId
+   * (resource 作用域自动回落工作区级值,单根配置/未按文件夹绑定都兼容)。
+   */
+  const settingsFor = (folder?: vscode.WorkspaceFolder) => getSettings(folder?.uri);
+
+  const makeClient = async (folder?: vscode.WorkspaceFolder): Promise<{ client: ApifoxClient; settings: ReturnType<typeof getSettings> } | undefined> => {
+    let settings = settingsFor(folder);
     const token = await ensureToken(secrets);
     if (!token) {
       return undefined;
     }
     if (!settings.projectId) {
-      const ok = await selectProject(new ApifoxClient(settings.apiBaseUrl, token));
+      const ok = await selectProject(new ApifoxClient(settings.apiBaseUrl, token), folder);
       if (!ok) {
         return undefined;
       }
+      settings = settingsFor(folder);
     }
     // 扩展与 CLI 共用同一 client:重试次数来自设置,默认 2,0 表示关闭
-    return new ApifoxClient(settings.apiBaseUrl, token, undefined, undefined, undefined, {
-      retryCount: settings.retryCount,
-    });
+    return {
+      client: new ApifoxClient(settings.apiBaseUrl, token, undefined, undefined, undefined, {
+        retryCount: settings.retryCount,
+      }),
+      settings,
+    };
   };
 
   /** 收集要分析的 Java 文件;singleFile 限定为一个文件(token 取消即中断读文件循环) */
@@ -363,8 +413,8 @@ export function activate(context: vscode.ExtensionContext): void {
     return files.length ? files : undefined;
   };
 
-  const analyzeOptions = async () => {
-    const settings = getSettings();
+  const analyzeOptions = async (folder?: vscode.WorkspaceFolder) => {
+    const settings = settingsFor(folder);
     const rootFolder = settings.rootFolderName.trim();
     const jarIndex = await buildJarClassIndex();
     // OpenAPI info.version:显式设置 > 工作区根 pom.xml <version>(剔除 -SNAPSHOT) > 默认 1.0.0
@@ -382,10 +432,16 @@ export function activate(context: vscode.ExtensionContext): void {
       // 接口路径前缀:按 Controller 源文件所属模块取 application 配置里的 context-path / servlet.path / base-path
       pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
       pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,
-      // 接口目录(x-apifox-folder):folderNameSource=controller 用类名,否则 tag;rootFolderName 作前缀
-      folderOf: (ep: { tag: string; controller: string }) => {
-        const key = settings.folderNameSource === "controller" ? ep.controller : ep.tag;
-        return rootFolder ? `${rootFolder}/${key}` : key;
+      // 接口目录(x-apifox-folder):folderNameSource=controller 用类名,否则 tag;rootFolderName 作前缀。
+      // 多根下按接口所属文件夹的作用域设置取值(各文件夹可配不同目录规则)。
+      folderOf: (ep: { tag: string; controller: string; fsPath?: string; ownerFsPath?: string }) => {
+        const epFolder = isMultiRootScoped()
+          ? (folderOfFile(ep.ownerFsPath ?? ep.fsPath ?? "", vscode.workspace.workspaceFolders ?? []) as vscode.WorkspaceFolder | undefined)
+          : folder;
+        const scoped = settingsFor(epFolder ?? folder);
+        const scopedRoot = scoped.rootFolderName.trim();
+        const key = scoped.folderNameSource === "controller" ? ep.controller : ep.tag;
+        return scopedRoot ? `${scopedRoot}/${key}` : key;
       },
       // 框架类识别:源码未覆盖的类型按需从依赖 jar 的 .class 解析
       jarLookup: jarIndex ? (name: string) => jarIndex.lookup(name) : undefined,
@@ -408,9 +464,12 @@ export function activate(context: vscode.ExtensionContext): void {
     scopeLabel: string;
     confirm?: boolean;
     selection?: { visible: number; hidden: number };
+    /** 限定同步的项目作用域文件夹(单接口/目录/勾选按归属自动分组,无需指定) */
+    scopeFolder?: vscode.WorkspaceFolder;
   };
 
-  /** 同步一组接口(整包/单文件/单接口共用):先校验账号项目,再解析、确认并上传。 */
+  /** 同步一组接口(整包/单文件/单接口共用):先校验账号项目,再解析、确认并上传。
+   *  多根工作区且未指定 scopeFolder 时,解析结果按所属文件夹分组,逐组绑定项目导入。 */
   const doSync = (
     emptyHint: string,
     prepare: (token?: vscode.CancellationToken) => Promise<Awaited<ReturnType<typeof analyzeWorkspace>> | undefined>,
@@ -419,8 +478,7 @@ export function activate(context: vscode.ExtensionContext): void {
     return syncFlight.run(async () => {
       try {
         // 配置不完整时先引导配置，避免用户等待全量扫描后才发现无法同步。
-        const client = await makeClient();
-        if (!client) {
+        if (!(await ensureToken(secrets))) {
           return;
         }
         const analyzed = await vscode.window.withProgress(
@@ -437,56 +495,18 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.window.showWarningMessage(emptyHint);
           return;
         }
-        if (options.confirm) {
-          const settings = getSettings();
-          const picked = await vscode.window.showWarningMessage(
-            "确认批量同步到 Apifox？",
-            {
-              modal: true,
-              detail: buildSyncPreflightDetail({
-                teamName: settings.teamName ?? "",
-                projectName: settings.projectName ?? "",
-                projectId: settings.projectId,
-                scopeLabel: options.scopeLabel,
-                endpointCount: analyzed.endpoints.length,
-                endpointConflictBehavior: settings.endpointConflictBehavior,
-                schemaConflictBehavior: settings.schemaConflictBehavior,
-                visibleChecked: options.selection?.visible,
-                hiddenChecked: options.selection?.hidden,
-              }),
-            },
-            "开始同步"
-          );
-          if (picked !== "开始同步") {
-            return;
+
+        // 多根:按接口所属工作区文件夹分组,每组走自己的项目绑定;
+        // 指定了 scopeFolder 时全组绑定到该文件夹(目录/文件同步的语义目标)
+        const groupFolders = scopedFolders();
+        const groups = groupEndpointsByFolder(analyzed.endpoints, groupFolders);
+
+        for (const [rootKey, endpoints] of groups) {
+          if (!endpoints.length) {
+            continue;
           }
-        }
-        try {
-          const settings = getSettings();
-          const outcome = await syncToApifox(client, settings, analyzed);
-          // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
-          SyncResultPanel.createOrShow(
-            buildSyncReport({
-              counters: outcome.counters,
-              errors: outcome.errors,
-              // 重试必须出现在结果面板的「需要关注」里,否则同步变慢看起来毫无原因
-              warnings: [...analyzed.warnings, ...retryMessages(outcome.retries)],
-              endpoints: analyzed.endpoints,
-              importedEndpoints: outcome.endpoints,
-              apiBaseUrl: settings.apiBaseUrl,
-              target: syncTargetLabel(settings.teamName ?? "", settings.projectName ?? "", settings.projectId),
-              projectId: settings.projectId,
-              projectUrl: projectWebUrl(settings.apiBaseUrl, settings.projectId),
-              scope: options.scopeLabel,
-              endpointConflictBehavior: settings.endpointConflictBehavior,
-              schemaConflictBehavior: settings.schemaConflictBehavior,
-              folderOf: folderKeyForTree,
-              workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-            })
-          );
-          showResult(outcome.message, () => SyncResultPanel.showLast(), settings.apiBaseUrl, settings.projectId);
-        } catch (err) {
-          vscode.window.showErrorMessage(`同步失败:${errorMessage(err)}`);
+          const scopeFolder = options.scopeFolder ?? scopeFolderOf(rootKey || undefined);
+          await doSyncGroup(analyzed, endpoints, { ...options, scopeFolder }, groupFolders, rootKey);
         }
       } catch (err) {
         // 覆盖 token/解析/进度阶段的任意拒绝值,避免单飞 promise 把 rejection 抛给多个命令入口
@@ -497,16 +517,103 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   };
 
+  /** 单组(一个项目作用域)的确认与上传 */
+  const doSyncGroup = async (
+    analyzed: NonNullable<Awaited<ReturnType<typeof analyzeWorkspace>>>,
+    endpoints: EndpointInfo[],
+    options: SyncOptions,
+    groupFolders: WorkspaceFolderLike[],
+    rootKey: string
+  ): Promise<void> => {
+    try {
+      const made = await makeClient(options.scopeFolder);
+      if (!made) {
+        return;
+      }
+      const { client, settings } = made;
+      const folderName = (options.scopeFolder?.name ?? "") || (rootKey ? rootKey.split("/").pop() ?? "" : "");
+      const scopeLabel = groupFolders.length > 0 && folderName
+        ? `${options.scopeLabel} · ${folderName}`
+        : options.scopeLabel;
+      if (options.confirm) {
+        const picked = await vscode.window.showWarningMessage(
+          "确认批量同步到 Apifox？",
+          {
+            modal: true,
+            detail: buildSyncPreflightDetail({
+              teamName: settings.teamName ?? "",
+              projectName: settings.projectName ?? "",
+              projectId: settings.projectId,
+              scopeLabel,
+              endpointCount: endpoints.length,
+              endpointConflictBehavior: settings.endpointConflictBehavior,
+              schemaConflictBehavior: settings.schemaConflictBehavior,
+              visibleChecked: options.selection?.visible,
+              hiddenChecked: options.selection?.hidden,
+            }),
+          },
+          "开始同步"
+        );
+        if (picked !== "开始同步") {
+          return;
+        }
+      }
+      try {
+        const outcome = await syncToApifox(client, settings, {
+          spec: filterSpecToEndpoints(analyzed.spec, endpoints),
+          endpoints,
+          // warnings 会被 syncToApifox 原地追加提示语,分组时各组传副本互不污染
+          warnings: [...analyzed.warnings],
+        });
+        // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
+        SyncResultPanel.createOrShow(
+          buildSyncReport({
+            counters: outcome.counters,
+            errors: outcome.errors,
+            // 重试必须出现在结果面板的「需要关注」里,否则同步变慢看起来毫无原因
+            warnings: [...analyzed.warnings, ...retryMessages(outcome.retries)],
+            endpoints,
+            importedEndpoints: outcome.endpoints,
+            apiBaseUrl: settings.apiBaseUrl,
+            target: syncTargetLabel(settings.teamName ?? "", settings.projectName ?? "", settings.projectId),
+            projectId: settings.projectId,
+            projectUrl: projectWebUrl(settings.apiBaseUrl, settings.projectId),
+            scope: scopeLabel,
+            endpointConflictBehavior: settings.endpointConflictBehavior,
+            schemaConflictBehavior: settings.schemaConflictBehavior,
+            folderOf: folderKeyForTree,
+            workspaceRoot: (options.scopeFolder?.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) ?? "",
+          })
+        );
+        showResult(outcome.message, () => SyncResultPanel.showLast(), settings.apiBaseUrl, settings.projectId);
+      } catch (err) {
+        vscode.window.showErrorMessage(`同步失败:${errorMessage(err)}`);
+      }
+    } catch (err) {
+      vscode.window.showErrorMessage(`同步失败:${errorMessage(err)}`);
+    }
+  };
+
   /* ---------- 侧边栏「接口列表」树 ---------- */
   let saveRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  const folderKeyForTree = (ep: { tag: string; controller: string }): string => {
-    const settings = getSettings();
+  const folderKeyForTree = (ep: { tag: string; controller: string; fsPath?: string; ownerFsPath?: string }): string => {
+    const scope = isMultiRootScoped()
+      ? folderOfFile(ep.ownerFsPath ?? ep.fsPath ?? "", vscode.workspace.workspaceFolders ?? [])
+      : undefined;
+    const settings = getSettings(scope?.uri as vscode.Uri | undefined);
     const rootFolder = settings.rootFolderName.trim();
     const key = settings.folderNameSource === "controller" ? ep.controller : ep.tag;
     return rootFolder ? `${rootFolder}/${key}` : key;
   };
 
-  const treeProvider = new ApiTreeProvider(analyzeWorkspace, folderKeyForTree, context.workspaceState);
+  const treeProvider = new ApiTreeProvider(
+    analyzeWorkspace,
+    folderKeyForTree,
+    context.workspaceState,
+    (ep: EndpointInfo) => folderKeyOfEndpoint(ep, scopedFolders()),
+    (rootKey: string) => settingsFor(scopeFolderOf(rootKey)),
+    isMultiRootScoped
+  );
 
   // 设置中心一次保存会连续更新多个配置项；仅合并真正影响解析结果的变化。
   const treeAnalysisConfigKeys = [
@@ -535,7 +642,18 @@ export function activate(context: vscode.ExtensionContext): void {
   const updateStatusBar = () => {
     const s = getSettings();
     const checked = treeProvider.checkedCount;
-    if (s.projectId > 0) {
+    if (isMultiRootScoped()) {
+      // 多根:逐文件夹汇总绑定状态
+      const parts = scopedFolders().map((f) => {
+        const fs = settingsFor(f);
+        return `${f.name}: ${fs.projectName || fs.projectId || "未绑定"}`;
+      });
+      const boundCount = scopedFolders().filter((f) => settingsFor(f).projectId > 0).length;
+      statusBarItem.text = boundCount > 0
+        ? `$(project) api2apifox: ${boundCount}/${scopedFolders().length} 个文件夹已绑定${checked > 0 ? ` · $(check) ${checked}` : ""}`
+        : `$(warning) api2apifox: ${scopedFolders().length} 个文件夹未绑定`;
+      statusBarItem.tooltip = `多根工作区项目绑定:\n${parts.join("\n")}\n点击打开 api2apifox 快捷操作盘`;
+    } else if (s.projectId > 0) {
       statusBarItem.text = `$(project) api2apifox: ${s.projectName || s.projectId}${checked > 0 ? ` · $(check) ${checked}` : ""}`;
       statusBarItem.tooltip = `当前绑定项目: ${s.projectName || `ID: ${s.projectId}`}\n所属团队: ${s.teamName || "未记录"}\n点击打开 api2apifox 快捷操作盘`;
     } else {
@@ -571,6 +689,14 @@ export function activate(context: vscode.ExtensionContext): void {
           scheduleConfigRefresh();
         }
       }
+    }),
+    // 工作区文件夹增删改变分组模式与作用域集合:清缓存、重载勾选作用域并刷新
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      scopedFoldersCache = undefined;
+      invalidatePomFilesCache();
+      treeProvider.setProjectScope();
+      updateStatusBar();
+      treeProvider.refresh().catch(() => undefined);
     }),
     secrets.onDidChange((e) => {
       if (e.key === "apifoxHelper.token") {
@@ -611,7 +737,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const recordFolderExpand = (kind: "expand" | "collapse") => (e: vscode.TreeViewExpansionEvent<ApiTreeNode>) => {
     const el = e.element;
     if (el && el.kind === "folder") {
-      treeProvider.setFolderUserExpanded(el.key, kind === "expand");
+      // 多根下目录 key 带组前缀,与 rebuild 时组内目录键一致
+      treeProvider.setFolderUserExpanded(el.rootKey ? `${el.rootKey}${el.key}` : el.key, kind === "expand");
+    } else if (el && el.kind === "projectGroup") {
+      treeProvider.setFolderUserExpanded(`group:${el.rootKey}`, kind === "expand");
     }
   };
 
@@ -804,7 +933,12 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       // 过滤状态下 folder 节点只包含可见接口；命令语义是“整个目录”，因此回到全量树取数。
       // 目录语义含子目录:`测评工作站` 应连带其下 `测评量表-*`
+      const rootKey = node.rootKey ?? "";
       const endpoints = treeProvider.allEndpoints().filter((ep) => {
+        // 多根:同名目录可能出现在不同项目分组,按节点所属组限定
+        if (isMultiRootScoped() && (folderKeyOfEndpoint(ep, scopedFolders()) ?? "") !== rootKey) {
+          return false;
+        }
         const key = folderKeyForTree(ep);
         return key === node.key || key.startsWith(`${node.key}/`);
       });
@@ -819,7 +953,7 @@ export function activate(context: vscode.ExtensionContext): void {
           return undefined;
         }
         return cache.analyzeSubset(allFiles, await analyzeOptions(), (ep) => wanted.has(`${ep.method} ${ep.path}`), `folder:${node.key}`);
-      }, { scopeLabel: `目录「${node.key}」`, confirm: true });
+      }, { scopeLabel: `目录「${node.key}」`, confirm: true, scopeFolder: scopeFolderOf(rootKey || undefined) });
     }),
     vscode.commands.registerCommand("apifoxHelper.syncCheckedApis", async () => {
       const stats = treeProvider.getSelectionStats();
@@ -859,8 +993,15 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showInformationMessage("先在接口列表中勾选要同步的接口(接口行前或目录前的复选框)");
         return;
       }
-      // 全量上下文解析,只输出勾选接口(与单接口同步同机制)
-      const wanted = new Set(checked.map((e) => `${e.method} ${e.path}`));
+      // 全量上下文解析,只输出勾选接口(与单接口同步同机制);
+      // 多根下不同文件夹可存在同 method+path 接口,键里带文件夹根避免误选
+      const wanted = new Set(
+        checked.map((e) =>
+          isMultiRootScoped()
+            ? checkedKeyOf(e, folderKeyOfEndpoint(e, scopedFolders()))
+            : `${e.method} ${e.path}`
+        )
+      );
       await doSync("勾选的接口未在当前解析结果中", async (token) => {
         const allFiles = await collectFiles(undefined, token);
         if (!allFiles) {
@@ -869,7 +1010,12 @@ export function activate(context: vscode.ExtensionContext): void {
         return cache.analyzeSubset(
           allFiles,
           await analyzeOptions(),
-          (ep) => wanted.has(`${ep.method} ${ep.path}`),
+          (ep) =>
+            wanted.has(
+              isMultiRootScoped()
+                ? checkedKeyOf(ep, folderKeyOfEndpoint(ep, scopedFolders()))
+                : `${ep.method} ${ep.path}`
+            ),
           `checked:${[...wanted].sort().join("")}`
         );
       }, { scopeLabel, confirm: true, selection });
@@ -975,8 +1121,39 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         {
           label: "$(project) 切换 Apifox 项目",
-          description: `当前: ${settings.projectName || settings.projectId || "未绑定"}`,
-          action: () => vscode.commands.executeCommand("apifoxHelper.selectProject"),
+          description: isMultiRootScoped()
+            ? `多根工作区 · ${scopedFolders().map((f) => `${f.name}→${settingsFor(f).projectName || settingsFor(f).projectId || "未绑定"}`).join(" · ")}`
+            : `当前: ${settings.projectName || settings.projectId || "未绑定"}`,
+          action: async () => {
+            if (isMultiRootScoped()) {
+              // 多根:先选要绑定的文件夹再走项目向导
+              const picked = await vscode.window.showQuickPick(
+                scopedFolders().map((f) => {
+                  const s = settingsFor(f);
+                  return {
+                    label: `$(folder) ${f.name}`,
+                    description: `当前: ${s.projectName || s.projectId || "未绑定"}`,
+                    folder: f,
+                  };
+                }),
+                { placeHolder: "选择要绑定 Apifox 项目的工作区文件夹" }
+              );
+              if (picked) {
+                await vscode.commands.executeCommand("apifoxHelper.selectProject", {
+                  kind: "projectGroup",
+                  rootKey: picked.folder.uri.fsPath.replace(/\\/g, "/").replace(/\/+$/, ""),
+                  name: picked.folder.name,
+                  projectId: 0,
+                  projectName: "",
+                  teamName: "",
+                  endpoints: [],
+                  children: [],
+                } satisfies ApiTreeNode);
+              }
+              return;
+            }
+            vscode.commands.executeCommand("apifoxHelper.selectProject");
+          },
         },
         {
           label: "$(table) 查看上次同步结果",
@@ -1000,7 +1177,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const picked = await vscode.window.showQuickPick(visibleItems, {
         placeHolder: syncing
           ? "api2apifox: 正在同步中,同步选项暂不可用"
-          : `api2apifox: 当前项目 [${settings.projectName || settings.projectId || "未绑定"}]`,
+          : isMultiRootScoped()
+            ? `api2apifox: 多根工作区 · ${scopedFolders().map((f) => `${f.name}→${settingsFor(f).projectName || settingsFor(f).projectId || "未绑定"}`).join(" · ")}`
+            : `api2apifox: 当前项目 [${settings.projectName || settings.projectId || "未绑定"}]`,
       });
       if (picked) {
         picked.action();
@@ -1010,17 +1189,19 @@ export function activate(context: vscode.ExtensionContext): void {
   // 初始加载(树视图首次可见时即有数据)
   treeProvider.refresh().catch(() => undefined);
 
-  const openSettings = () => {
+  const openSettings = (node?: ApiTreeNode) => {
+    // 多根下从项目组节点打开时,设置写入该文件夹级配置
+    const targetFolder = node?.kind === "projectGroup" ? scopeFolderOf(node.rootKey || undefined) : undefined;
     SettingsPanel.createOrShow(secrets, () => {
       treeProvider.setProjectScope(getSettings().projectId);
       updateStatusBar();
       treeProvider.fireChanged();
-    });
+    }, targetFolder);
   };
 
   // 命令:打开 Webview 设置中心表单面板
   context.subscriptions.push(
-    vscode.commands.registerCommand("apifoxHelper.openSettingsPanel", openSettings)
+    vscode.commands.registerCommand("apifoxHelper.openSettingsPanel", (node?: ApiTreeNode) => openSettings(node))
   );
 
   // 命令:查看上次同步结果(面板关掉后可重新打开)
@@ -1048,13 +1229,16 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // 命令:选择项目
   context.subscriptions.push(
-    vscode.commands.registerCommand("apifoxHelper.selectProject", async () => {
-      const settings = getSettings();
+    vscode.commands.registerCommand("apifoxHelper.selectProject", async (node?: ApiTreeNode) => {
+      // 多根下从项目组节点触发时,绑定写到该文件夹级配置;否则保持工作区级绑定
+      const targetFolder =
+        node?.kind === "projectGroup" ? scopeFolderOf(node.rootKey || undefined) : undefined;
+      const settings = settingsFor(targetFolder);
       const token = await ensureToken(secrets);
       if (!token) {
         return;
       }
-      const ok = await selectProject(new ApifoxClient(settings.apiBaseUrl, token));
+      const ok = await selectProject(new ApifoxClient(settings.apiBaseUrl, token), targetFolder);
       if (ok) {
         treeProvider.setProjectScope(getSettings().projectId);
         updateStatusBar();
@@ -1149,19 +1333,45 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const analyzed = cache.analyze(files, await analyzeOptions());
-      const folder = vscode.workspace.workspaceFolders?.[0];
-      if (!folder) {
+      const groups = isMultiRootScoped()
+        ? groupEndpointsByFolder(analyzed.endpoints, scopedFolders())
+        : new Map([[vscode.workspace.workspaceFolders?.[0]?.uri.fsPath.replace(/\\/g, "/").replace(/\/+$/, "") ?? "", analyzed.endpoints]]);
+      if (!groups.size) {
         return;
       }
-      const settings = getSettings();
-      const outPath = path.isAbsolute(settings.exportPath) ? settings.exportPath : path.join(folder.uri.fsPath, settings.exportPath);
-      await fs.promises.writeFile(outPath, JSON.stringify(analyzed.spec, null, 2), "utf8");
+      const written: { count: number; outPath: string }[] = [];
+      for (const [rootKey, endpoints] of groups) {
+        if (!endpoints.length) {
+          continue;
+        }
+        const scopeFolder = isMultiRootScoped()
+          ? scopeFolderOf(rootKey || undefined)
+          : vscode.workspace.workspaceFolders?.[0];
+        // 接口文件不在任何项目文件夹(rootKey="")时导出到第一个工作区根
+        const outDir = scopeFolder?.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        if (!outDir) {
+          continue;
+        }
+        const settings = settingsFor(scopeFolder);
+        const outPath = path.isAbsolute(settings.exportPath)
+          ? settings.exportPath
+          : path.join(outDir, settings.exportPath);
+        const spec = isMultiRootScoped() ? filterSpecToEndpoints(analyzed.spec, endpoints) : analyzed.spec;
+        await fs.promises.writeFile(outPath, JSON.stringify(spec, null, 2), "utf8");
+        written.push({ count: endpoints.length, outPath });
+      }
+      if (!written.length) {
+        return;
+      }
+      const summary = written.length === 1
+        ? `已导出 ${written[0].count} 个接口到 ${path.basename(written[0].outPath)}(解析告警 ${analyzed.warnings.length} 条)`
+        : `已按文件夹导出 ${written.length} 份 OpenAPI:${written.map((w) => `\n  ${w.count} 个接口 → ${w.outPath}`).join("")}`;
       const action = await vscode.window.showInformationMessage(
-        `已导出 ${analyzed.endpoints.length} 个接口到 ${path.basename(outPath)}(解析告警 ${analyzed.warnings.length} 条)`,
+        summary,
         "打开文件"
       );
       if (action === "打开文件") {
-        const doc = await vscode.workspace.openTextDocument(outPath);
+        const doc = await vscode.workspace.openTextDocument(written[0].outPath);
         await vscode.window.showTextDocument(doc);
       }
     })

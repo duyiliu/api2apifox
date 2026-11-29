@@ -235,6 +235,16 @@
       ],
       "view/item/context": [
         {
+          "command": "apifoxHelper.selectProject",
+          "group": "1_bind@1",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.openSettingsPanel",
+          "group": "1_bind@2",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
           "command": "apifoxHelper.clearFilter",
           "group": "inline",
           "when": "view == apifoxHelper.apiTree && viewItem == filterBar"
@@ -333,17 +343,20 @@
         "apifoxHelper.projectId": {
           "type": "number",
           "default": 0,
-          "description": "Apifox 项目 ID(可用命令「选择 Apifox 项目」自动获取)。项目设置页可查看。"
+          "scope": "resource",
+          "description": "Apifox 项目 ID(可用命令「选择 Apifox 项目」自动获取)。项目设置页可查看;多根工作区可按文件夹单独设置。"
         },
         "apifoxHelper.projectName": {
           "type": "string",
           "default": "",
-          "description": "当前选择绑定的 Apifox 项目名称(选择项目时自动记录)。"
+          "scope": "resource",
+          "description": "当前选择绑定的 Apifox 项目名称(选择项目时自动记录);多根工作区可按文件夹单独设置。"
         },
         "apifoxHelper.teamName": {
           "type": "string",
           "default": "",
-          "description": "当前选择绑定的 Apifox 项目所属团队名称(选择项目时自动记录)。"
+          "scope": "resource",
+          "description": "当前选择绑定的 Apifox 项目所属团队名称(选择项目时自动记录);多根工作区可按文件夹单独设置。"
         },
         "apifoxHelper.apiBaseUrl": {
           "type": "string",

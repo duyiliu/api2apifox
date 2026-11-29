@@ -44,8 +44,13 @@ export interface ApifoxSettings {
   openapiInfoVersion: string;
 }
 
-export function getSettings(): ApifoxSettings {
-  const cfg = vscode.workspace.getConfiguration("apifoxHelper");
+/**
+ * 读取扩展设置。scopeUri 传入工作区文件夹/文件 URI 时,projectId/projectName/teamName
+ * 按「文件夹 → 工作区 → 用户」链解析(resource 作用域):多根工作区每个文件夹可绑定
+ * 自己的 Apifox 项目,未按文件夹配置时回落到工作区级绑定(单根配置无需迁移)。
+ */
+export function getSettings(scopeUri?: vscode.Uri): ApifoxSettings {
+  const cfg = vscode.workspace.getConfiguration("apifoxHelper", scopeUri ?? null);
   return {
     projectId: cfg.get<number>("projectId", 0),
     projectName: cfg.get<string>("projectName", ""),
@@ -75,9 +80,26 @@ export function getSettings(): ApifoxSettings {
   };
 }
 
-export async function saveProjectId(projectId: number, projectName?: string, teamName?: string): Promise<void> {
-  const cfg = vscode.workspace.getConfiguration("apifoxHelper");
-  const target = vscode.workspace.workspaceFolders ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+/**
+ * 写入项目绑定。scopeFolder 指定工作区文件夹时写入该文件夹级配置(多根工作区
+ * 各文件夹独立绑定);否则保持旧行为:有工作区写工作区,无工作区写全局。
+ */
+export async function saveProjectId(
+  projectId: number,
+  projectName?: string,
+  teamName?: string,
+  scopeFolder?: vscode.WorkspaceFolder
+): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders;
+  const cfg = vscode.workspace.getConfiguration(
+    "apifoxHelper",
+    scopeFolder ? scopeFolder.uri : null
+  );
+  const target = scopeFolder && folders && folders.length > 1
+    ? vscode.ConfigurationTarget.WorkspaceFolder
+    : folders
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
   await cfg.update("projectId", projectId, target);
   if (projectName !== undefined) {
     await cfg.update("projectName", projectName, target);

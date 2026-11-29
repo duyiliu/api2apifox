@@ -240,6 +240,15 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 > 设置中心保存的项目绑定(`projectId`/`projectName`/`teamName`/`apiBaseUrl` 等)写入**工作区** `.vscode/settings.json`,会随仓库提交共享给团队(便于成员共用同一目标项目);访问令牌始终存在系统 SecretStorage,不落任何文件。
 
+### 多根工作区(按文件夹绑定项目)
+
+当 `.code-workspace` 里添加多个文件夹、且文件夹根含 `pom.xml`/`build.gradle`/`build.gradle.kts` 时,该文件夹视为可独立绑定 Apifox 项目的工程:
+
+- **绑定**:`projectId`/`projectName`/`teamName` 为 resource 作用域配置——文件夹级值优先,未设置时回落到工作区级绑定(已有的单根配置无需迁移)。侧边栏接口树按文件夹分组展示,组标题显示各文件夹的绑定状态;右键组节点「选择 Apifox 项目」即写入该文件夹级配置,也可在文件夹的 `.vscode/settings.json` 中直接配 `apifoxHelper.projectId`。
+- **勾选**:勾选键加入文件夹根维度,同一路径在不同项目下互不干扰;勾选记录按「工作区文件夹集合」整体存储,绑定变化不会丢勾选。
+- **同步与导出**:「同步整个项目」「同步勾选的接口」按接口所属文件夹分组,逐组用各自的 `projectId` 导入,确认弹窗与结果面板标注文件夹名;「导出 OpenAPI 预览」按文件夹各生成一份 `exportPath` 文件,落到对应文件夹根目录。
+- 不含构建标记的文件夹(纯文档/前端目录)不生成项目分组,其接口回落到工作区级绑定;单根工作区行为与旧版完全一致。
+
 ## 📄 .apifox-helper.properties 支持
 
 支持 IDEA 版 Apifox Helper(easyyapi 规则引擎)的**声明式规则子集**,文件放工作区/模块根目录即可,无需额外配置:
