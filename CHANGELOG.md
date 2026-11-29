@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- 继承接口/抽象基类的泛型形参按具体类型实例化（#14）：`abstract class BaseController<T>` 的方法签名中引用 `T` 时，具体 Controller 写 `extends BaseController<User>` 即输出 `User` 与对应的 `$ref`，支持参数、请求体、返回类型与 `@ApiResponse` 额外响应体；多级继承逐级传递实参（`Mid<U> extends Base<U>` + `XController extends Mid<User>`）、可跨抽象基类与接口、嵌套泛型（`Base<List<User>>` 展开为数组）与多形参（`Map<K, List<V>>`）。继承时未给实参的形参无法推断，按原样保留并在 `warnings` 明示「泛型形参 T 未绑定」；非泛型继承的产物零差异
 - `.apifox-helper.properties` 规则按模块目录隔离（#17）：规则文件所在目录即作用域，只有该目录下的源码才应用其规则（项目根规则对所有源码生效），同 key 命中时模块规则覆盖根规则；`properties.additional` 链式规则继承主文件目录；依赖 jar 等源码之外的类型只应用项目根规则。修复多模块仓库中 A 模块的目录/忽略/字段规则串到 B 模块造成的静默文档污染；单模块项目产物零差异
 - Jackson `@JsonUnwrapped` 展平（#45）：注解字段不再生成嵌套 `$ref`，目标类型的字段（含 Bean Validation 约束、description、required）直接提升进父模型；支持 `prefix`/`suffix` 展平改名与递归展平，`enabled=false` 回退普通嵌套字段；展平字段与已有字段撞名时保留首个并告警，循环展平（A 展平 B、B 展平 A）有界截断并告警；被展平类型不再产出独立数据模型，未使用该注解的项目产物零差异
 - `api2apifox doctor` 只读体检（#48）：逐项检查配置可读性、令牌鉴权（`GET /v1/teams`）、`projectId` 归属（不在时列出可见项目）、本地 Maven 仓库与依赖告警、干跑扫描计数，输出 `OK`/`WARN`/`FAIL` 与修复建议；只发 GET，绝不调用 `import-openapi`，不回显 token 明文。全部通过或仅有 WARN 退出码 0；存在 FAIL 退出码 1、失败信封 `error.code = DOCTOR_CHECKS_FAILED`，逐项结果在 `error.details.checks[]`
