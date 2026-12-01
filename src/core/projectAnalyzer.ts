@@ -2,7 +2,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { HelperProperties, loadPropertiesFiles } from "../config/helperProperties";
 import { parsePomProjectVersion } from "../config/projectVersion";
-import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDependencyJars } from "../java/jarIndex";
+import {
+  discoverMavenRepos,
+  discoverWorkspaceModuleClassDirs,
+  JarClassIndex,
+  parsePomDependencies,
+  resolveDependencyJars,
+} from "../java/jarIndex";
 import { EndpointInfo } from "../java/model";
 import { analyze, analyzeSubset } from "../pipeline";
 import { Diagnostic, ProjectAnalysisResult, ResolvedConfig } from "./types";
@@ -174,10 +180,32 @@ async function buildProjectJarIndex(
   }
 
   const unique = [...new Set(jars)];
-  if (!unique.length) {
+
+  // 工作区兄弟模块(#42):把已构建的 target/classes 作为目录型类站点兜底。
+  // jar 优先(版本确定性),目录仅在 jar 未命中同名类时生效;缺失/过期给 warning 不阻断。
+  const classDirs: string[] = [];
+  if (config.workspaceModules !== false) {
+    const modules = await discoverWorkspaceModuleClassDirs(config.projectRoot, signal);
+    const missing: string[] = [];
+    for (const module of modules) {
+      if (module.classDir) {
+        classDirs.push(module.classDir);
+      } else {
+        missing.push(module.name);
+      }
+    }
+    if (missing.length) {
+      const shown = missing.slice(0, 5).join("、");
+      warnings.push(
+        `${missing.length} 个工作区模块未发现 target/classes(未构建或未 mvn compile):${shown}${missing.length > 5 ? " 等" : ""}`
+      );
+    }
+  }
+
+  if (!unique.length && !classDirs.length) {
     return { warnings };
   }
-  const index = JarClassIndex.build(unique);
+  const index = JarClassIndex.build(unique, classDirs);
   return index.size ? { index, warnings } : { warnings: [...warnings, ...index.warnings] };
 }
 

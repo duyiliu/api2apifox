@@ -61,6 +61,11 @@ export interface ResolvedConfig {
   dependencyJars: string[];
   /** 依赖 jar 解析总数上限(直接 + 传递依赖);0 表示不做依赖解析 */
   maxDependencyJars: number;
+  /**
+   * 是否把工作区内兄弟模块已构建的 target/classes 纳入类型索引(Issue #42)。
+   * 默认开启(undefined 视为开启);超大仓库可关闭。缺失/过期目录给出告警,不阻断。
+   */
+  workspaceModules?: boolean;
   timeoutMs: number;
   /**
    * Apifox 请求失败后的重试次数;默认 2,0 表示完全关闭。

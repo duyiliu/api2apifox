@@ -32,6 +32,7 @@ interface FileConfig {
   dependencyRepos?: unknown;
   dependencyJars?: unknown;
   maxDependencyJars?: unknown;
+  workspaceModules?: unknown;
   timeoutMs?: unknown;
   retryCount?: unknown;
   title?: unknown;
@@ -64,6 +65,7 @@ export interface ConfigOverrides {
   dependencyRepos?: string[];
   dependencyJars?: string[];
   maxDependencyJars?: number;
+  workspaceModules?: boolean;
   timeoutMs?: number;
   retryCount?: number;
   title?: string;
@@ -133,6 +135,8 @@ export function resolveConfig(
     dependencyJars: [],
     // 依赖解析的资源预算:默认 120 已覆盖常见项目;超出时告警列出被丢弃的 jar
     maxDependencyJars: 120,
+    // 工作区兄弟模块 target/classes 默认纳入类型索引(#42);超大仓库可关
+    workspaceModules: true,
     // OpenAPI 导入首次创建目录、接口和模型可能超过一分钟；CLI 默认等待五分钟。
     timeoutMs: 300_000,
     // 429/5xx 与瞬时网络错误默认再试 2 次(1s、3s),0 完全关闭
@@ -251,6 +255,7 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "dependencyRepos",
     "dependencyJars",
     "maxDependencyJars",
+    "workspaceModules",
     "timeoutMs",
     "retryCount",
     "token",

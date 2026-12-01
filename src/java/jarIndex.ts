@@ -16,6 +16,7 @@ import * as zlib from "zlib";
 import { parseClassFile, ParsedClassFile } from "./classFile";
 import { AnnotationArgs, AnnotationInfo, ClassInfo, FieldInfo, TypeKind } from "./model";
 import { ArgValue } from "./annotation";
+import { findProjectFiles } from "../core/projectScanner";
 
 /* ---------------- zip 读取 ---------------- */
 
@@ -338,8 +339,11 @@ function toClassInfo(pc: ParsedClassFile): ClassInfo {
 /* ---------------- jar 类索引 ---------------- */
 
 interface EntryRef {
-  jarPath: string;
+  /** 来源 jar 路径;目录型类站点(如兄弟模块 target/classes)为 undefined */
+  jarPath?: string;
   entryName: string;
+  /** 目录型类站点的根目录(#42);与 jarPath 互斥 */
+  classDir?: string;
 }
 
 /**
@@ -353,7 +357,11 @@ export class JarClassIndex {
   /** 解析失败的条目(jar 缺失/损坏),用于诊断 */
   readonly warnings: string[] = [];
 
-  static build(jarPaths: string[]): JarClassIndex {
+  /**
+   * 构建索引:jarPaths 为依赖 jar;classDirs 为目录型类站点(兄弟模块 target/classes,#42)。
+   * 同名类 jar 优先(版本确定性),目录站点仅在 jar 未命中时兜底。
+   */
+  static build(jarPaths: string[], classDirs: string[] = []): JarClassIndex {
     const idx = new JarClassIndex();
     for (const jp of jarPaths) {
       // jarOf 只读 central directory 区(fd 定位读),不整读 jar;失败已计入 warnings
@@ -379,7 +387,41 @@ export class JarClassIndex {
         }
       }
     }
+    for (const dir of classDirs) {
+      idx.indexClassDir(dir);
+    }
     return idx;
+  }
+
+  /** 递归登记目录型类站点下的 .class(兄弟模块 target/classes);同名类 jar 优先,目录仅兜底 */
+  private indexClassDir(dir: string): void {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      this.warnings.push(`读取类目录失败 ${dir}:${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        this.indexClassDir(full);
+        continue;
+      }
+      if (!entry.name.endsWith(".class")) {
+        continue;
+      }
+      if (entry.name === "module-info.class" || entry.name === "package-info.class") {
+        continue;
+      }
+      const simple = entry.name.slice(0, -".class".length).split("$").pop() ?? "";
+      if (!simple || !/^[A-Za-z_]\w*$/.test(simple)) {
+        continue;
+      }
+      if (!this.bySimple.has(simple)) {
+        this.bySimple.set(simple, { classDir: dir, entryName: path.relative(dir, full).replace(/\\/g, "/") });
+      }
+    }
   }
 
   get size(): number {
@@ -423,21 +465,37 @@ export class JarClassIndex {
       return undefined;
     }
     try {
-      const jar = this.jarOf(ref.jarPath);
-      const entry = jar?.entries.get(ref.entryName);
-      if (!jar || !entry) {
+      const classBytes = this.readEntryBytes(ref);
+      if (!classBytes) {
         this.cache.set(simpleName, null);
         return undefined;
       }
-      const classBytes = readZipEntryFrom(jar.src.read, entry);
       const info = toClassInfo(parseClassFile(classBytes));
       this.cache.set(simpleName, info);
       return info;
     } catch (err) {
-      this.warnings.push(`解析 ${ref.jarPath}!${ref.entryName} 失败:${err instanceof Error ? err.message : String(err)}`);
+      const source = ref.classDir ? `${ref.classDir}/${ref.entryName}` : `${ref.jarPath}!${ref.entryName}`;
+      this.warnings.push(`解析 ${source} 失败:${err instanceof Error ? err.message : String(err)}`);
       this.cache.set(simpleName, null);
       return undefined;
     }
+  }
+
+  /** 读取条目字节:目录型类站点直接读文件,jar 型走 zip 定位读 */
+  private readEntryBytes(ref: EntryRef): Buffer | undefined {
+    if (ref.classDir) {
+      try {
+        return fs.readFileSync(path.join(ref.classDir, ref.entryName));
+      } catch {
+        return undefined;
+      }
+    }
+    const jar = ref.jarPath ? this.jarOf(ref.jarPath) : null;
+    const entry = jar?.entries.get(ref.entryName);
+    if (!jar || !entry) {
+      return undefined;
+    }
+    return readZipEntryFrom(jar.src.read, entry);
   }
 
   /** 释放所有持有的 jar fd;索引被替换/丢弃前调用,避免长会话 fd 泄漏 */
@@ -448,6 +506,68 @@ export class JarClassIndex {
     this.jarCache.clear();
     this.cache.clear();
   }
+}
+
+/* ---------------- 工作区兄弟模块(#42) ---------------- */
+
+export interface WorkspaceModuleClassDir {
+  /** 模块目录(相对项目根或绝对路径) */
+  moduleDir: string;
+  /** 该模块已构建的类目录(如 target/classes);不存在时为空 */
+  classDir?: string;
+  /** 模块名(取自 pom <artifactId>,取不到时用目录名) */
+  name: string;
+}
+
+/**
+ * 发现工作区内的兄弟模块类目录(Issue #42):
+ * 遍历项目根下所有 pom.xml,对每个模块目录检查 `target/classes` 是否存在;
+ * 若模块声明了 `<build><outputDirectory>` 则优先使用(简化:只取字面量路径)。
+ * 只返回存在的目录,缺失的模块以 classDir=undefined 返回供调用方告警。
+ */
+export async function discoverWorkspaceModuleClassDirs(
+  projectRoot: string,
+  signal?: AbortSignal
+): Promise<WorkspaceModuleClassDir[]> {
+  let poms: string[];
+  try {
+    poms = await findProjectFiles(projectRoot, "**/pom.xml", ["**/target/**", "**/.*/**", "**/node_modules/**"], 200, signal);
+  } catch {
+    return [];
+  }
+  const modules: WorkspaceModuleClassDir[] = [];
+  const seen = new Set<string>();
+  for (const pom of poms) {
+    const moduleDir = path.dirname(pom);
+    if (seen.has(moduleDir)) {
+      continue;
+    }
+    seen.add(moduleDir);
+    let name = path.basename(moduleDir);
+    let outputDir: string | undefined;
+    try {
+      const xml = await fs.promises.readFile(pom, "utf8");
+      name = /<artifactId>\s*([^<]+?)\s*<\/artifactId>/.exec(xml)?.[1]?.trim() || name;
+      // 简化:只取 <build><outputDirectory> 字面量(不含 ${} 表达式,默认 target/classes)
+      const raw = /<outputDirectory>\s*([^<]+?)\s*<\/outputDirectory>/.exec(xml)?.[1]?.trim();
+      if (raw && !raw.includes("${")) {
+        outputDir = path.isAbsolute(raw) ? raw : path.resolve(moduleDir, raw);
+      }
+    } catch {
+      // pom 不可读时按目录名 + 默认 target/classes
+    }
+    const candidate = outputDir ?? path.join(moduleDir, "target", "classes");
+    let classDir: string | undefined;
+    try {
+      if ((await fs.promises.stat(candidate)).isDirectory()) {
+        classDir = candidate;
+      }
+    } catch {
+      // 未构建
+    }
+    modules.push({ moduleDir, classDir, name });
+  }
+  return modules;
 }
 
 /* ---------------- Maven 仓库与坐标 ---------------- */
