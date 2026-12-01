@@ -53,6 +53,8 @@ export interface ApifoxSettings {
   dependencyJars: string[];
   /** 依赖 jar 解析总数上限(默认 120;0 表示不做依赖解析) */
   maxDependencyJars: number;
+  /** 是否把工作区兄弟模块已构建的 target/classes 纳入类型索引(默认开启,undefined 视为开启,#42) */
+  workspaceModules?: boolean;
   /** Apifox 请求失败后的重试次数(默认 2;0 表示完全关闭) */
   retryCount: number;
   /** 是否在 Java Controller 方法上方显示 CodeLens「同步此接口」(默认 true) */
@@ -91,6 +93,7 @@ export function getSettings(): ApifoxSettings {
     dependencyRepos: cfg.get<string[]>("dependencyRepos", []),
     dependencyJars: cfg.get<string[]>("dependencyJars", []),
     maxDependencyJars: cfg.get<number>("maxDependencyJars", 120),
+    workspaceModules: cfg.get<boolean>("workspaceModules", true),
     retryCount: cfg.get<number>("retryCount", 2),
     enableCodeLens: cfg.get<boolean>("enableCodeLens", true),
     baseUrl: cfg.get<string>("baseUrl", "http://localhost:8080"),

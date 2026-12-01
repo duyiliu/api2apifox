@@ -198,6 +198,8 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 自动发现本地 Maven 仓库(发现链:JetBrains `MAVEN_REPOSITORY` 路径变量 → IDEA Maven 索引 → `~/.m2/settings.xml` → 默认 `~/.m2/repository`;均未命中可用 `dependencyRepos` 兜底),结合工作区 `pom.xml` 依赖坐标定位 jar,**按需解析 .class 字节码**(zip + 常量池 + 泛型签名 + RUNTIME 注解),还原源码之外的类型——字段、泛型、`@ApiModelProperty` 描述均可带出。
 
+多模块 Maven 工作区:兄弟模块已构建的 `target/classes`(或 `<build><outputDirectory>` 字面量)自动纳入类型索引(#42),无需 `mvn install` 即可还原跨模块 DTO/基类字段;同名类以本地仓库 jar 优先(版本确定性),目录仅兜底。未构建的模块给出 warning;设置 `apifoxHelper.workspaceModules=false`(CLI 配置键 `workspaceModules`)可关闭。
+
 </details>
 
 ## 🖥 接口列表视图（扩展）
