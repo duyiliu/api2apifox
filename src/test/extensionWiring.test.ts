@@ -225,7 +225,11 @@ function createHarness(): Harness {
       },
       openTextDocument: async () => ({ positionAt: () => ({ line: 0, character: 0 }), getText: () => "" }),
     },
-    languages: { registerCodeLensProvider: () => disposable },
+    languages: {
+      registerCodeLensProvider: () => disposable,
+      // Problems 面板接线(#22):activate 时创建诊断集合,分析后写入
+      createDiagnosticCollection: () => ({ set() {}, clear() {}, dispose() {} }),
+    },
     env: { clipboard: { writeText: async () => undefined }, openExternal: async () => true },
     extensions: { getExtension: () => ({ packageJSON: { version: "test" } }) },
     Uri: {
@@ -250,6 +254,12 @@ function createHarness(): Harness {
       constructor(public range: unknown, public command?: unknown) {}
     },
     Range: class {},
+    Diagnostic: class {
+      source?: string;
+      code?: string;
+      constructor(public range: unknown, public message: string, public severity?: number) {}
+    },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     Selection: class {},
     ThemeIcon: class {},
     ThemeColor: class {},
