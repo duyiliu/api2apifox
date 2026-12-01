@@ -475,11 +475,15 @@ function fieldPlacement(
   const jsonProp = findAnn(field.annotations, "JsonProperty");
   const gsonName = findAnn(field.annotations, "SerializedName");
   const fastName = findAnn(field.annotations, "JSONField");
+  // JAXB(老 Jersey/JAX-RS 项目):Jackson 的 JAXB introspector 会用 @XmlElement(name)
+  // 覆盖 JSON 属性名,排在 Jackson/Gson/Fastjson 之后、命名策略之前(#57)
+  const xmlElement = findAnn(field.annotations, "XmlElement");
   const propName =
     rule.fieldName ??
     ((jsonProp ? annStr(jsonProp.args, "value", "name") : undefined) ??
       (gsonName ? annStr(gsonName.args, "value", "name") : undefined) ??
       (fastName ? annStr(fastName.args, "name") : undefined) ??
+      (xmlElement ? annStr(xmlElement.args, "name") : undefined) ??
       (naming === "none" ? field.name : applyJsonNaming(naming, field.name)));
   let schema = resolveTypeText(field.typeText, ctx);
   // field.type 规则:整个替换输出 schema 类型(覆盖 $ref/数组/对象形态),保留 nullable
@@ -842,7 +846,11 @@ export function isHidden(annotations: AnnotationInfo[]): boolean {
     return true;
   }
   const modelProp = findAnn(annotations, "ApiModelProperty");
-  return !!modelProp && annBool(modelProp.args, "hidden") === true;
+  if (modelProp && annBool(modelProp.args, "hidden") === true) {
+    return true;
+  }
+  // JAXB: @XmlTransient 显式排除字段,与 hidden 同义 (#57)
+  return findAnn(annotations, "XmlTransient") !== undefined;
 }
 
 /**

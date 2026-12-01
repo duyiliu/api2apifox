@@ -1212,7 +1212,12 @@ function buildEndpoint(pf: ParsedFile, warnings: string[], a: EndpointArgs): End
     const paramAnn = findAnn(annotations, "Parameter");
     const apiParam = findAnn(annotations, "ApiParam");
     const description = (paramAnn && annStr(paramAnn.args, "description", "value")) || (apiParam && annStr(apiParam.args, "value")) || docDesc;
-    const example = (paramAnn && annStr(paramAnn.args, "example")) || schemaExample(annotations);
+    // @Parameter(example)/@ApiParam(example) 都必须进 OpenAPI parameter.example:
+    // swagger 2 的 @ApiParam(example) 此前只读了 description,example 静默丢失(#57)
+    const example =
+      (paramAnn && annStr(paramAnn.args, "example")) ||
+      (apiParam && annStr(apiParam.args, "example")) ||
+      schemaExample(annotations);
 
     const pathVar = findAnn(annotations, "PathVariable", "PathParam");
     const selector = findAnn(annotations, "Selector");

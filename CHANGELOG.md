@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- JAXB 注解兜底（#57）：老 Jersey/JAX-RS 项目的 DTO 字段支持 `@XmlElement(name)`（JSON 属性名，优先级低于 `@JsonProperty`/`@SerializedName`/`@JSONField`）与 `@XmlTransient`（字段不进 schema）；其余 swagger 2 注解（`@ApiOperation(value/notes)`、`@ApiParam`、`@ApiResponses/@ApiResponse`、`@ApiModelProperty(value/example/required)`）在现有实现中已生效，本次补回归测试固定行为
 - `api2apifox watch` 监听模式（#51）：递归监听项目内 `*.java` 变更（口径与扫描 `include`/`exclude` 一致，`target`/`build`/隐藏目录除外），防抖（默认 800ms）合并批量保存，变更后自动重新执行 `export` 或 `sync`（`--command export|sync`，默认 export）。单轮解析/同步报错只打印诊断并继续监听，不退出；运行中再次变更合并到下一轮，不并发；`Ctrl+C` 优雅退出并打印成功/失败轮次与变更文件数，`--watch-max-runs <n>` 供 CI/测试在 N 轮后正常退出。每轮走既有全量分析（增量解析留给 #9/#47），变更文件数仅用于状态展示。`sync` 模式每轮自动写 Apifox，必须显式 `-y/--yes`（或先 `--dry-run`），且不做删除同步（`deleteUnmatchedResources` 被忽略并提示），删除仍需单独跑一次 `sync`
 - Gradle 项目依赖解析（#41）：解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnly`/`runtimeOnly` 依赖（字符串 `"g:a:v"` 与 `group/name/version` map 两种写法），从 `~/.gradle/caches/modules-2/files-2.1`（或 `GRADLE_USER_HOME`）定位 jar 并纳入类型索引；排除 `-sources`/`-javadoc`，显式版本优先、缺失时回退缓存最新版本；动态版本（`+`/`latest.integration`）与变量拼接版本给出 warning，不静默丢类型。与 Maven 通道并列，同名坐标 Maven 优先；Maven 项目产物零变化
 - 多模块 Maven 工作区兄弟模块 `target/classes` 兜底类型解析（#42）：`discoverWorkspaceModuleClassDirs` 遍历工作区 `pom.xml`，把各模块已构建的 `target/classes`（或 `<build><outputDirectory>` 字面量）作为目录型类站点加入类型索引；同名类以本地仓库 jar 优先（版本确定性），目录仅在 jar 未命中时兜底。未构建模块给出 warning 不阻断；新增配置键 `workspaceModules`（扩展 `apifoxHelper.workspaceModules`，默认开启）。多模块项目无需 `mvn install` 即可还原跨模块 DTO 字段；单模块/未构建项目产物零差异
@@ -30,6 +31,7 @@
 - `engines.node` 与文档统一为 `>=20`；README 修正 Cursor 安装说明（扩展未上架 Open VSX 时用 vsix），补充 Skill 升级/卸载/离线安装与 Windows 示例
 
 ### Fixed
+- `@ApiParam(example)` 现在会写进 OpenAPI parameter 的 `example`（#57）：此前只读取了 `description`，swagger 2 参数示例被静默丢弃；优先级 `@Parameter(example)` > `@ApiParam(example)` > `@Schema/@ApiModelProperty(example)`
 - `watch` 的 include/exclude 判定改用与扫描链路相同的 micromatch（fast-glob 内部引擎，Q-10）：花括号（`{src,test}`）、extglob（`@(main|test)`）、字符类与反斜杠路径写法现在与 `scan` 语义一致；此前手写正则只支持 `*`/`**`/`?`，这些写法会静默漏掉本应监听的变更
 - 纯 Gradle 项目不再因缺少 Maven 仓库而跳过依赖解析（Q-11）：Gradle 坐标收集与缓存 jar 定位从 `repos.length` 门禁中移出，机器上没有 `~/.m2` / IDE 本地仓库时也能从 `~/.gradle` 缓存解析依赖类型
 - 扩展端接上 `workspaceModules` 与 Gradle 依赖解析（#42 / #41，Q-8 / Q-9）：扩展自己的 `buildJarClassIndex` 现在把工作区兄弟模块已构建的 `target/classes` 作为目录型类站点、并把 `build.gradle(.kts)` 坐标按 `~/.gradle` 缓存定位到的 jar 交给 `JarClassIndex`，与 CLI 走同一套解析实现。此前两条链路只接在 CLI，VS Code 里 `apifoxHelper.workspaceModules` 是空转设置、Gradle 项目也解析不到依赖类型。`apifoxHelper.workspaceModules` 同时纳入设置监听（改动触发接口树刷新），索引指纹包含目录型类站点与开关状态，切换后不复用旧索引
