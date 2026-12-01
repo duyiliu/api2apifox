@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- 扩展命令「导出 CLI 配置 / 复制等效命令」（#11）：把工作区级 + 用户级合并后的有效设置单向映射为工作区根 `.api2apifox.json`（不写入 token；`projectName`/`teamName`/`schemaFolderName`/`baseUrl`/`enableCodeLens` 等扩展特有键不导出）；目标文件已存在时逐字段比较并列出漂移清单（含嵌套 `helperProperties.*` 与数组），确认后一键覆盖更新，非法 JSON 与缺字段同样先提示；也可只复制等效 CLI 命令。两端配置仍相互独立，导出不会引入反向读取
 - 解析告警/同步错误接入 Problems 面板（#22）：全量分析后把可归属的解析告警写入 `apifox-helper` 诊断集合——`Controller.method: ...` 定位到接口声明行、`/abs/Foo.java: ...` 定位到文件首行，无文件/行信息的全局告警不生成空路径诊断；同步完成后把能按 `[METHOD] /path`（或结构化 method/path）归属到接口的导入错误以 Error 级挂到声明行。保存 Java 文件触发的防抖全量刷新会同步刷新解析诊断；单文件/单接口子集同步不覆盖其它文件的告警
 - Java 文件保存自动同步（#21）：新增扩展设置 `apifoxHelper.autoSync`（默认 `off`，候选 `file` / `checked`）——保存 Java 文件后按与接口树刷新相同的防抖窗口（800ms）自动同步当前文件或接口列表已勾选的接口。同一文件内容指纹未变不重复上传（连续保存只同步最后一次）；任一同步（含「同步整个项目」）进行中时抑制自动同步并保留待同步，结束后补上，避免并发写同一项目；`include`/`exclude` 之外的文件（如 `src/test`）与工作区隐藏目录不触发。自动同步走不弹令牌/项目选择的静默客户端，不弹批量确认框、不打开结果面板、进度只进状态栏；结果走状态栏弱提示（6s 后恢复项目名），失败另给一条不阻断的通知（每分钟最多一次）带「查看日志」，明细写进「api2apifox」输出面板，不打断编码
 - 异步返回类型解包（#55）：`CompletableFuture<T>`/`CompletionStage<T>`/`Callable<T>`/`DeferredResult<T>` 与 `ResponseEntity<T>`/`HttpEntity<T>`/`Mono<T>` 同等对待，逐层解壳渲染泛型实参（支持 `ResponseEntity<CompletableFuture<X>>` 这类嵌套）；`Mono<Void>`/`DeferredResult<Void>` 等按无响应体处理；裸包装类型（无泛型实参）降级为空 body 并告警、不抛错；`SseEmitter`/`ResponseBodyEmitter` 标注 `text/event-stream` 且不产出 body schema。解壳清单收敛到 `src/java/responseWrapper.ts` 一处常量，由 builder 与 schemaResolver 共用（修正此前 builder 漏解 `Flux`/`Optional`、resolver 漏解异步类型的两处漂移），`Flux`/`Optional`/`Page` 既有口径不变
