@@ -489,8 +489,199 @@ test("extension 接线:上传层/解析层绿了不代表入口接了线(#20 / #
         );
       });
     }
+    await jarIndexWiringSubtests(harness, t);
   } finally {
     await apifox.close();
     harness.dispose();
   }
 });
+
+/* ------------------------------------------------------------------ *
+ * 扩展端依赖索引接线(#42 workspaceModules / #41 Gradle)。
+ *
+ * CLI 侧已有 workspaceModules / Gradle 的单测,但扩展有自己的 buildJarClassIndex;
+ * 只改 projectAnalyzer 会让扩展设置在 VS Code 里空转。这里跑真实 activate(),让
+ * Controller 引用「只有 target/classes 或 Gradle 缓存 jar 里才有」的 DTO,断言最终
+ * 导入的 spec 里出现该 DTO 的字段——只有扩展真的把目录/jar 交给 JarClassIndex 才可能通过。
+ * ------------------------------------------------------------------ */
+
+/** 构造最小 class:含一个 String 字段,用于目录型类站点与 Gradle 缓存 jar */
+function buildClassWithField(qualifiedName: string, fieldName: string): Buffer {
+  const entries: { tag: number; bytes: number[] }[] = [];
+  const utf8 = (s: string) => {
+    const b = Buffer.from(s, "utf8");
+    entries.push({ tag: 1, bytes: [(b.length >> 8) & 0xff, b.length & 0xff, ...b] });
+    return entries.length;
+  };
+  const cls = (idx: number) => {
+    entries.push({ tag: 7, bytes: [(idx >> 8) & 0xff, idx & 0xff] });
+    return entries.length;
+  };
+  const iThis = utf8(qualifiedName.replace(/\./g, "/"));
+  const iThisClass = cls(iThis);
+  const iObj = utf8("java/lang/Object");
+  const iObjClass = cls(iObj);
+  const iField = utf8(fieldName);
+  const iFieldDesc = utf8("Ljava/lang/String;");
+  const be2 = (v: number) => [(v >> 8) & 0xff, v & 0xff];
+  const be4 = (v: number) => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
+  const out: number[] = [];
+  out.push(...be4(0xcafebabe), ...be2(0), ...be2(52)); // Java 8
+  out.push(...be2(entries.length + 1));
+  for (const e of entries) out.push(e.tag, ...e.bytes);
+  out.push(...be2(0x0021)); // public super
+  out.push(...be2(iThisClass), ...be2(iObjClass), ...be2(0));
+  out.push(...be2(1), ...be2(0x0002), ...be2(iField), ...be2(iFieldDesc), ...be2(0)); // private String field
+  out.push(...be2(0), ...be2(0));
+  return Buffer.from(out);
+}
+
+function writeClassFile(dir: string, qualifiedName: string, fieldName: string): void {
+  const full = path.join(dir, `${qualifiedName.replace(/\./g, "/")}.class`);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, buildClassWithField(qualifiedName, fieldName));
+}
+
+/** 手拼 STORED zip(与 jar 测试同构,仅本文件需要) */
+function buildStoredZip(files: { name: string; data: Buffer }[]): Buffer {
+  const u2 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+  const u4 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff];
+  const parts: Buffer[] = [];
+  const central: number[] = [];
+  let offset = 0;
+  for (const f of files) {
+    const nameBuf = Buffer.from(f.name, "utf8");
+    const lfh = Buffer.from([
+      ...u4(0x04034b50), ...u2(20), ...u2(0), ...u2(0), ...u2(0), ...u2(0), ...u4(0),
+      ...u4(f.data.length), ...u4(f.data.length), ...u2(nameBuf.length), ...u2(0), ...nameBuf,
+    ]);
+    parts.push(lfh, f.data);
+    central.push(
+      ...u4(0x02014b50), ...u2(20), ...u2(20), ...u2(0), ...u2(0), ...u2(0), ...u2(0), ...u4(0),
+      ...u4(f.data.length), ...u4(f.data.length), ...u2(nameBuf.length), ...u2(0), ...u2(0), ...u2(0), ...u2(0),
+      ...u4(0), ...u4(offset), ...nameBuf
+    );
+    offset += lfh.length + f.data.length;
+  }
+  const cdBuf = Buffer.from(central);
+  const eocd = Buffer.from([
+    ...u4(0x06054b50), ...u2(0), ...u2(0), ...u2(files.length), ...u2(files.length),
+    ...u4(cdBuf.length), ...u4(offset), ...u2(0),
+  ]);
+  return Buffer.concat([...parts, cdBuf, eocd]);
+}
+
+async function jarIndexWiringSubtests(harness: Harness, t: any): Promise<void> {
+  harness.config.workspaceModules = true;
+
+  // 兄弟模块:只有 target/classes(未安装到本地仓库),用来验证 workspaceModules
+  fs.mkdirSync(path.join(harness.root, "mod-b"), { recursive: true });
+  fs.writeFileSync(path.join(harness.root, "mod-b/pom.xml"), `<project><artifactId>mod-b</artifactId></project>`, "utf8");
+  writeClassFile(path.join(harness.root, "mod-b/target/classes"), "com.b.SharedDto", "bField");
+
+  // Gradle:build.gradle 坐标 + 假缓存 jar,用来验证扩展侧的 Gradle 通道
+  fs.writeFileSync(
+    path.join(harness.root, "build.gradle"),
+    `dependencies {\n  implementation "com.example:gradle-lib:1.0.0"\n}\n`,
+    "utf8"
+  );
+  const gradleHome = path.join(harness.root, "gradle-home");
+  const cacheDir = path.join(gradleHome, "caches/modules-2/files-2.1/com/example/gradle-lib/1.0.0/hash");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cacheDir, "gradle-lib-1.0.0.jar"),
+    buildStoredZip([{ name: "com/g/LibDto.class", data: buildClassWithField("com.g.LibDto", "libField") }])
+  );
+
+  const sharedFile = path.join(harness.root, "src/main/java/demo/SharedController.java");
+  fs.writeFileSync(
+    sharedFile,
+    `package demo;
+import com.b.SharedDto;
+import org.springframework.web.bind.annotation.*;
+@RestController
+public class SharedController {
+  @GetMapping("/shared") public SharedDto get() { return null; }
+}
+`,
+    "utf8"
+  );
+  const libFile = path.join(harness.root, "src/main/java/demo/LibController.java");
+  fs.writeFileSync(
+    libFile,
+    `package demo;
+import com.g.LibDto;
+import org.springframework.web.bind.annotation.*;
+@RestController
+public class LibController {
+  @GetMapping("/lib") public LibDto get() { return null; }
+}
+`,
+    "utf8"
+  );
+
+  // 工作区替身的 findFiles 只返回两个内置 Controller,把新增的 fixture 一并返回
+  const uriOf = (fsPath: string) => ({ fsPath, scheme: "file", toString: () => `file://${fsPath}` });
+  const originalFindFiles = harness.vscode.workspace.findFiles;
+  harness.vscode.workspace.findFiles = async (include: string, exclude?: string, maxResults?: number) => {
+    const uris = await originalFindFiles(include, exclude, maxResults);
+    return include.includes(".java") ? [...uris, uriOf(sharedFile), uriOf(libFile)] : uris;
+  };
+
+  // activate() 只能跑一次（模块级状态与首个 vscode 替身绑定），因此这里复用同一个
+  // harness：fixture 与分析环境都在命令触发时读取，activate 之后再改同样生效。
+  const previousGradleHome = process.env.GRADLE_USER_HOME;
+  process.env.GRADLE_USER_HOME = gradleHome;
+
+  try {
+    await t.test("workspaceModules=true:兄弟模块 target/classes 的 DTO 字段进入 spec", async () => {
+      harness.requests.length = 0;
+      harness.errors.length = 0;
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      const spec = lastImportedSpec(harness);
+      const props = spec.components?.schemas?.SharedDto?.properties;
+      assert.ok(
+        props?.bField,
+        `扩展必须把兄弟模块 target/classes 交给 JarClassIndex,否则 DTO 字段解析不出来:${JSON.stringify(spec.components?.schemas)}`
+      );
+      assert.deepEqual(harness.errors, [], "同步不应失败");
+    });
+
+    await t.test("workspaceModules=false:不再读取 target/classes", async () => {
+      harness.requests.length = 0;
+      harness.config.workspaceModules = false;
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      const spec = lastImportedSpec(harness);
+      const props = spec.components?.schemas?.SharedDto?.properties;
+      assert.equal(props?.bField, undefined, `关闭 workspaceModules 后不应再解析兄弟模块类:${JSON.stringify(spec.components?.schemas)}`);
+    });
+
+    await t.test("Gradle 依赖:build.gradle 坐标经缓存 jar 解析出 DTO 字段", async () => {
+      harness.requests.length = 0;
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      const spec = lastImportedSpec(harness);
+      const props = spec.components?.schemas?.LibDto?.properties;
+      assert.ok(
+        props?.libField,
+        `扩展必须复用 Gradle 坐标解析并把缓存 jar 交给 JarClassIndex:${JSON.stringify(spec.components?.schemas)}`
+      );
+    });
+
+    await t.test("改 workspaceModules 触发接口树刷新", async () => {
+      const before = harness.findFilesCalls.length;
+      harness.config.workspaceModules = true;
+      harness.fireConfigChange("apifoxHelper.workspaceModules");
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      assert.ok(
+        harness.findFilesCalls.length > before,
+        "改 workspaceModules 必须触发树刷新,否则设置切换后界面仍是旧解析结果"
+      );
+    });
+  } finally {
+    if (previousGradleHome === undefined) {
+      delete process.env.GRADLE_USER_HOME;
+    } else {
+      process.env.GRADLE_USER_HOME = previousGradleHome;
+    }
+  }
+}
