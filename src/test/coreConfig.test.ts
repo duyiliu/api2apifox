@@ -121,3 +121,18 @@ test("严格拒绝未知配置字段", () => {
   fs.writeFileSync(path.join(root, ".api2apifox.json"), JSON.stringify({ projectID: 42 }));
   assert.throws(() => resolveConfig(root), /未知配置字段:projectID/);
 });
+
+test("workspaceModules:默认开启,配置文件可关闭(Q-13 接线回归)", () => {
+  const defaults = resolveConfig(temporaryProject());
+  assert.equal(defaults.config.workspaceModules, true);
+
+  const root = temporaryProject();
+  fs.writeFileSync(path.join(root, ".api2apifox.json"), JSON.stringify({ workspaceModules: false }));
+  const fromFile = resolveConfig(root);
+  assert.equal(fromFile.config.workspaceModules, false);
+  assert.match(fromFile.sources.workspaceModules, /^file:/);
+
+  const bad = temporaryProject();
+  fs.writeFileSync(path.join(bad, ".api2apifox.json"), JSON.stringify({ workspaceModules: "off" }));
+  assert.throws(() => resolveConfig(bad), /workspaceModules 必须是布尔值/);
+});
