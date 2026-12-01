@@ -3,7 +3,7 @@
  *
  * 设计要点（只做可靠、可测的最小闭环）：
  *  - 监听范围与扫描口径一致：递归监听项目根，只关心 `.java` 变更，且变更文件要落在
- *    include/exclude 口径内（复用 core 的 glob 判定，避免 watch 与 scan 看到不同集合）。
+ *    include/exclude 口径内（与 scan 一样用 micromatch 判定，避免 watch 与 scan 看到不同集合）。
  *  - 防抖：一个窗口内多次保存合并成一轮；运行中再次变更排到下一轮，不并发。
  *  - 解析报错不退出：每轮失败只打印诊断，继续监听。
  *  - 不做「增量只解析变更文件」——那是 #9/#47 的范畴；这里每轮走既有全量分析，
@@ -12,6 +12,7 @@
  */
 
 import * as path from "node:path";
+import micromatch from "micromatch";
 
 export interface WatchOptions {
   projectRoot: string;
@@ -46,6 +47,10 @@ export interface WatchResult {
 /**
  * 判断某文件是否属于 watch 关注的源码（口径与 scan 的 include/exclude 一致）。
  * include 匹配的是相对项目根的路径；exclude 同理。绝对路径统一按项目根裁剪后再比对。
+ *
+ * 匹配引擎与扫描链路保持一致：scan 用 fast-glob，fast-glob 内部就是 micromatch。
+ * 因此花括号展开、extglob、字符类等写法在 watch 与 scan 下语义相同；
+ * 自己手写正则会在这些写法上静默分叉（Q-10）。
  */
 export function matchesWatchScope(file: string, include: string[], exclude: string[], projectRoot = ""): boolean {
   const normalized = file.replace(/\\/g, "/");
@@ -55,42 +60,27 @@ export function matchesWatchScope(file: string, include: string[], exclude: stri
   const rel = projectRoot && normalized.startsWith(projectRoot.replace(/\\/g, "/"))
     ? normalized.slice(projectRoot.replace(/\\/g, "/").replace(/\/+$/, "").length + 1)
     : normalized;
-  const included = include.length ? matchPatterns(include, rel) : true;
-  return included && !matchPatterns(exclude, rel);
+  const included = include.length ? matchesAny(rel, include) : true;
+  return included && !(exclude.length > 0 && matchesAny(rel, exclude));
 }
 
-/** 简化的 glob 匹配：支持 `**`、`*`、`?`，用于单文件路径判定 */
-function matchPatterns(patterns: string[], file: string): boolean {
-  return patterns.some((pattern) => globToRegExp(pattern).test(file));
-}
-
-function globToRegExp(pattern: string): RegExp {
-  let out = "";
-  const p = pattern.replace(/\\/g, "/");
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (c === "*") {
-      if (p[i + 1] === "*") {
-        // `**/` 匹配零或多级目录
-        if (p[i + 2] === "/") {
-          out += "(?:.*/)?";
-          i += 2;
-        } else {
-          out += ".*";
-          i += 1;
-        }
-      } else {
-        out += "[^/]*";
-      }
-    } else if (c === "?") {
-      out += "[^/]";
-    } else if ("\\^$+.()|{}[]".includes(c)) {
-      out += `\\${c}`;
-    } else {
-      out += c;
-    }
+/**
+ * dot:true 与扫描链路一致（fast-glob 的 dot:true）。
+ * Windows 用户常把分隔符写成反斜杠，micromatch 会把 `\` 当转义符：原写法未命中时
+ * 按正斜杠重试一次（与 scan 的 backslash 兜底同义）。
+ */
+function matchesAny(rel: string, patterns: string[]): boolean {
+  if (micromatch.isMatch(rel, patterns, { dot: true })) {
+    return true;
   }
-  return new RegExp(`^${out}$`);
+  if (!patterns.some((pattern) => pattern.includes("\\"))) {
+    return false;
+  }
+  return micromatch.isMatch(
+    rel,
+    patterns.map((pattern) => pattern.replace(/\\/g, "/")),
+    { dot: true }
+  );
 }
 
 /**
