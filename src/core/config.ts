@@ -181,6 +181,9 @@ export function resolveConfig(
   applyFile(config, sources, "maxDependencyJars", numberValue(fileConfig.maxDependencyJars, "maxDependencyJars", diagnostics), fileSource);
   applyFile(config, sources, "cacheDir", stringValue(fileConfig.cacheDir, "cacheDir", diagnostics), fileSource);
   applyFile(config, sources, "cacheEnabled", booleanValue(fileConfig.cacheEnabled, "cacheEnabled", diagnostics), fileSource);
+  // Q-13:workspaceModules 进了 FileConfig/knownKeys/schema/defaults 却从未来到 applyFile,
+  // CLI 侧配置文件里的开关被静默丢弃(#42 接线缺口,与 Q-3/Q-6 同类)
+  applyFile(config, sources, "workspaceModules", booleanValue(fileConfig.workspaceModules, "workspaceModules", diagnostics), fileSource);
   applyFile(config, sources, "timeoutMs", numberValue(fileConfig.timeoutMs, "timeoutMs", diagnostics), fileSource);
   applyFile(config, sources, "retryCount", numberValue(fileConfig.retryCount, "retryCount", diagnostics), fileSource);
   applyFile(config, sources, "openapiInfoVersion", openapiInfoVersionValue(fileConfig.openapiInfoVersion, diagnostics), fileSource);
