@@ -846,6 +846,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration("apifoxHelper")) {
         treeProvider.setProjectScope(getSettings().projectId);
         updateStatusBar();
+        // syncBaseline 开关与 projectId 变化都影响基线徽标;重算是纯内存操作,不必触发重解析
+        treeProvider.refreshBaseline();
         treeProvider.fireChanged();
         if (treeAnalysisConfigKeys.some((key) => e.affectsConfiguration(key))) {
           scheduleConfigRefresh();

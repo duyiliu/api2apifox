@@ -235,6 +235,8 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
     this.checkedProjectId = normalized;
     const saved = this.workspaceState.get<string[]>(this.checkedStorageKey(normalized));
     this.checked = new Set(Array.isArray(saved) ? saved : []);
+    // 基线按 projectId 分区:换项目后旧项目的差异徽标必须一并换走
+    this.refreshBaseline();
     this.rebuild();
     this.fireChanged();
   }
