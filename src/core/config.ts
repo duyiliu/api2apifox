@@ -32,6 +32,8 @@ interface FileConfig {
   dependencyRepos?: unknown;
   dependencyJars?: unknown;
   maxDependencyJars?: unknown;
+  cacheDir?: unknown;
+  cacheEnabled?: unknown;
   workspaceModules?: unknown;
   timeoutMs?: unknown;
   retryCount?: unknown;
@@ -65,6 +67,8 @@ export interface ConfigOverrides {
   dependencyRepos?: string[];
   dependencyJars?: string[];
   maxDependencyJars?: number;
+  cacheDir?: string;
+  cacheEnabled?: boolean;
   workspaceModules?: boolean;
   timeoutMs?: number;
   retryCount?: number;
@@ -175,6 +179,8 @@ export function resolveConfig(
   applyFile(config, sources, "dependencyRepos", stringArrayValue(fileConfig.dependencyRepos, "dependencyRepos", diagnostics), fileSource);
   applyFile(config, sources, "dependencyJars", stringArrayValue(fileConfig.dependencyJars, "dependencyJars", diagnostics), fileSource);
   applyFile(config, sources, "maxDependencyJars", numberValue(fileConfig.maxDependencyJars, "maxDependencyJars", diagnostics), fileSource);
+  applyFile(config, sources, "cacheDir", stringValue(fileConfig.cacheDir, "cacheDir", diagnostics), fileSource);
+  applyFile(config, sources, "cacheEnabled", booleanValue(fileConfig.cacheEnabled, "cacheEnabled", diagnostics), fileSource);
   applyFile(config, sources, "timeoutMs", numberValue(fileConfig.timeoutMs, "timeoutMs", diagnostics), fileSource);
   applyFile(config, sources, "retryCount", numberValue(fileConfig.retryCount, "retryCount", diagnostics), fileSource);
   applyFile(config, sources, "openapiInfoVersion", openapiInfoVersionValue(fileConfig.openapiInfoVersion, diagnostics), fileSource);
@@ -255,6 +261,8 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "dependencyRepos",
     "dependencyJars",
     "maxDependencyJars",
+    "cacheDir",
+    "cacheEnabled",
     "workspaceModules",
     "timeoutMs",
     "retryCount",

@@ -96,6 +96,7 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 - 稳定退出码：`0` 成功 / `2` 参数或确认错误 / `3` 无 Java 文件或目标接口 / `4` 鉴权错误 / `5` 网络或服务错误 / `6` 导入部分失败或检测到破坏性 API 变更 / `7` 本地错误；完整表见 SKILL.md。
 - 真正同步必须在交互终端确认或显式传 `--yes`；首次导入可能较慢，超时上限默认 300s，可用 `--timeout-ms` 调整。返回 `REQUEST_TIMEOUT` 时请先查询目标项目再重试。
 - 429 限流、502/503/504 网关错误与连接建立阶段的瞬时网络错误会自动重试（默认 2 次，指数退避 1s、3s，`Retry-After` 优先）；`--retry-count`（或配置键 `retryCount`）调整次数，`0` 关闭。`--timeout-ms` 只约束单次尝试，退避等待另计；重试记录在 JSON 信封的 `warnings` 里。
+- **跨运行解析缓存（#47，默认开）**：源码 CST 与依赖 jar 类信息缓存到磁盘，冷启动的 `scan`/`export`/`sync` 重复调用跳过未变文件的解析。源码按内容哈希寻址（修改必失效、绝无陈旧），jar 按「路径 + mtime + size」指纹寻址（同路径替换整包失效）；缓存文件损坏/版本不符静默删除重建，命中产物与全量解析逐字节一致。默认目录在 `os.tmpdir()` 下按项目根隔离；`--cache-dir`（或配置键 `cacheDir`）固定目录可跨 CI 流水线复用（放项目内请加入 `.gitignore`），`--no-cache`（或 `cacheEnabled: false`）完全关闭。
 - 默认**只增改、不删除**：代码里删掉的接口/模型仍留在 Apifox。`--delete-unmatched-resources`（或配置键 `deleteUnmatchedResources: true`）开启镜像同步后，Apifox 会删除「项目里有、本次导入包里没有」的接口与数据模型；同步前先只读导出远端快照，把将删除的清单打到 stderr 并要求确认，远端取不到即中止。该开关只在「整个工作区 + 默认扫描范围」时生效，`--file` / `--endpoint` 局部同步，以及用 `--include` / `--exclude` 收窄扫描范围的同步都会自动关闭删除。`--keep-unmatched-resources` 可覆盖配置文件里的开关。
 
 > Skill/CLI 与 VS Code 扩展的配置**相互独立**：Skill/CLI 读取 `.api2apifox.json`、`API2APIFOX_*` 环境变量与命令行参数；扩展只读取 VS Code 设置 `apifoxHelper.*`，令牌保存在 VS Code SecretStorage。两边需分别配置，改一边不会影响另一边。扩展命令 `导出 CLI 配置 / 复制等效命令` 可把当前有效设置（用户级 + 工作区级合并后的值）单向导出为 `.api2apifox.json` 并检测漂移，不写入 token，也不会让任一端开始读对方的配置。

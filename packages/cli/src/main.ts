@@ -596,6 +596,8 @@ function configOverrides(options: CliOptions): ConfigOverrides {
     dependencyRepos: options.dependencyRepos.length ? options.dependencyRepos : undefined,
     dependencyJars: options.dependencyJars.length ? options.dependencyJars : undefined,
     maxDependencyJars: options.dependencyMaxJars,
+    cacheDir: options.cacheDir,
+    cacheEnabled: options.noCache ? false : undefined,
     exportPath: options.output,
     timeoutMs: options.timeoutMs,
     retryCount: options.retryCount,
@@ -818,6 +820,8 @@ ${FILTER_HELP}
   --dependency-repo <dir>   额外的本地 Maven 仓库目录，可重复（传入即替换配置值）
   --dependency-jar <path>   显式依赖 jar 的绝对路径，可重复（传入即替换配置值）
   --dependency-max-jars <n> 依赖 jar 解析总数上限，默认 120；0 表示不做依赖解析
+  --cache-dir <dir>         跨运行解析缓存目录；缺省在系统临时目录下按项目根隔离
+  --no-cache                完全关闭跨运行解析缓存
   --timeout-ms <ms>         Apifox 请求等待上限，默认 300000
   --retry-count <n>         Apifox 请求失败后的重试次数，默认 2；0 表示完全关闭
   --openapi-version <ver>   OpenAPI info.version 显式值；缺省自动读取项目根 pom.xml 的 <version>，取不到时为 1.0.0

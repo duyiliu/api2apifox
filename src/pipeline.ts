@@ -2,6 +2,7 @@ import { parseControllers } from "./java/controllerParser";
 import { EndpointInfo, MappingCondition, ParameterInfo, SourceFile } from "./java/model";
 import { ClassInfo } from "./java/model";
 import { buildIndex, parseJava, ParsedFile } from "./java/typeIndex";
+import type { ParseCacheStore } from "./core/diskCache";
 import { buildOpenApi, OpenApiSpec } from "./openapi/builder";
 import { HelperProperties } from "./config/helperProperties";
 
@@ -204,6 +205,11 @@ export interface AnalyzeOptions {
    * 与 title/pageStyle/rules/enumFieldDoc 一起参与缓存失效判断。
    */
   cacheKey?: string;
+  /**
+   * 跨运行解析缓存(Issue #47):内容未变的文件直接复用 CST,跳过 java-parser。
+   * 只影响性能不影响结果——缓存命中产物与 parseJava 的输出同构(序列化往返见 cstCodec)。
+   */
+  parseCache?: ParseCacheStore;
 }
 
 export interface AnalyzeOutput {
@@ -291,8 +297,35 @@ function collectWarnings(parsed: ParsedFile[], parseWarnings: string[], kept: En
   return endpointFilter ? [...new Set([...parseErrors, ...filterWarningsForEndpoints(others, kept)])] : all;
 }
 
+/**
+ * 逐文件解析;有跨运行缓存时先查缓存(内容寻址,内容变了必然换键,不存在陈旧命中)。
+ * 缓存读写异常一律静默回退直接解析——缓存是优化不是依赖。
+ */
+function parseFiles(files: SourceFile[], cache?: ParseCacheStore): ParsedFile[] {
+  if (!cache) {
+    return files.map((f) => parseJava(f.fsPath, f.content));
+  }
+  return files.map((f) => {
+    try {
+      const hit = cache.get(f.fsPath, f.content);
+      if (hit) {
+        return hit;
+      }
+    } catch {
+      // 读缓存失败不影响解析
+    }
+    const parsed = parseJava(f.fsPath, f.content);
+    try {
+      cache.set(f.fsPath, f.content, parsed);
+    } catch {
+      // 写缓存失败不影响解析
+    }
+    return parsed;
+  });
+}
+
 function run(files: SourceFile[], options: AnalyzeOptions, endpointFilter?: (ep: EndpointInfo) => boolean): AnalyzeOutput {
-  const parsed = files.map((f) => parseJava(f.fsPath, f.content));
+  const parsed = parseFiles(files, options.parseCache);
   const index = buildIndex(parsed);
   index.jarLookup = options.jarLookup;
   const parseResult = parseControllers(parsed, options.rules, index, { includeHttpExchange: options.includeHttpExchange });

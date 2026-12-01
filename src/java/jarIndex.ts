@@ -17,6 +17,7 @@ import { parseClassFile, ParsedClassFile } from "./classFile";
 import { AnnotationArgs, AnnotationInfo, ClassInfo, FieldInfo, TypeKind } from "./model";
 import { ArgValue } from "./annotation";
 import { findProjectFiles } from "../core/projectScanner";
+import { jarFingerprint } from "../core/diskCache";
 
 /* ---------------- zip 读取 ---------------- */
 
@@ -347,6 +348,53 @@ interface EntryRef {
 }
 
 /**
+ * jar 条目的跨运行 ClassInfo 缓存(Issue #47)。
+ * 指纹不符(同路径替换内容)整包弃置;命中产物与 parseClassFile 的转换结果同构,
+ * 只影响性能不影响正确性。目录型类站点(target/classes)不进磁盘缓存:
+ * 原地重编译不可靠(与 Q-12 同源),仍每次实时解析。
+ */
+export interface JarDiskCache {
+  readClasses(fingerprint: string): Record<string, unknown> | undefined;
+  writeClasses(fingerprint: string, classes: Record<string, unknown>): void;
+}
+
+/**
+ * 磁盘缓存往返的逆向复原:JSON 序列化会丢 undefined 键、把数组里的 undefined 变 null,
+ * 而 toClassInfo 显式带 superClass/字段 javadoc 的 undefined 键、enumDocs 用 undefined 占位。
+ * 复原后缓存命中产物与即时解析产物逐键同构(deepStrictEqual 可证),
+ * 下游按 `=== undefined` 判空的路径看不到差异。
+ */
+function reviveClassInfo(raw: ClassInfo): ClassInfo {
+  const info: ClassInfo = {
+    ...raw,
+    superClass: raw.superClass,
+    enumDocs: raw.enumDocs.map((doc) => (doc === null ? undefined : doc)) as (string | undefined)[],
+    fields: raw.fields.map((field) => ({ javadoc: undefined, ...field })),
+  };
+  return info;
+}
+
+/** 读回的 ClassInfo 最小形状校验;防手工破坏/格式演进后的脏数据(shape 不合格按未命中重算) */
+function isClassInfoShape(value: unknown): value is ClassInfo {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const info = value as Partial<ClassInfo>;
+  return (
+    typeof info.simpleName === "string" &&
+    typeof info.qualifiedName === "string" &&
+    typeof info.kind === "string" &&
+    Array.isArray(info.typeParams) &&
+    Array.isArray(info.fields) &&
+    Array.isArray(info.recordComponents) &&
+    Array.isArray(info.enumConstants) &&
+    Array.isArray(info.enumValues) &&
+    Array.isArray(info.enumDocs) &&
+    Array.isArray(info.annotations)
+  );
+}
+
+/**
  * 简单类名 → jar 条目的索引。lookup 按需解析 .class 并缓存 ClassInfo。
  * 索引只遍历各 jar 的 central directory(不解压),构造开销低。
  */
@@ -354,15 +402,21 @@ export class JarClassIndex {
   private readonly bySimple = new Map<string, EntryRef>();
   private readonly cache = new Map<string, ClassInfo | null>();
   private readonly jarCache = new Map<string, { src: ZipSource; entries: Map<string, ZipEntryMeta> } | null>();
+  private readonly jarFingerprints = new Map<string, string>();
+  private readonly diskClasses = new Map<string, Record<string, unknown>>();
+
+  constructor(private readonly diskCache?: JarDiskCache) {}
+
   /** 解析失败的条目(jar 缺失/损坏),用于诊断 */
   readonly warnings: string[] = [];
 
   /**
    * 构建索引:jarPaths 为依赖 jar;classDirs 为目录型类站点(兄弟模块 target/classes,#42)。
    * 同名类 jar 优先(版本确定性),目录站点仅在 jar 未命中时兜底。
+   * diskCache 为跨运行 ClassInfo 缓存(Issue #47):命中即跳过 .class 解析,未命中/损坏静默重算。
    */
-  static build(jarPaths: string[], classDirs: string[] = []): JarClassIndex {
-    const idx = new JarClassIndex();
+  static build(jarPaths: string[], classDirs: string[] = [], diskCache?: JarDiskCache): JarClassIndex {
+    const idx = new JarClassIndex(diskCache);
     for (const jp of jarPaths) {
       // jarOf 只读 central directory 区(fd 定位读),不整读 jar;失败已计入 warnings
       const jar = idx.jarOf(jp);
@@ -465,19 +519,84 @@ export class JarClassIndex {
       return undefined;
     }
     try {
+      // 跨运行磁盘缓存(Issue #47):只缓存 jar 型条目(指纹随 jar 替换失效);
+      // 目录型类站点 target/classes 原地重编译不可靠,不缓存
+      if (ref.jarPath && this.diskCache) {
+        const fingerprint = this.fingerprintOf(ref.jarPath);
+        if (fingerprint) {
+          const classes = this.diskClassesOf(fingerprint);
+          const cached = classes?.[ref.entryName];
+          if (cached !== undefined) {
+            if (cached === false) {
+              this.cache.set(simpleName, null);
+              return undefined;
+            }
+            if (isClassInfoShape(cached)) {
+              const revived = reviveClassInfo(cached);
+              this.cache.set(simpleName, revived);
+              return revived;
+            }
+            // 形状不合格视为未命中:重算并覆写,绝不用脏数据
+          }
+        }
+      }
       const classBytes = this.readEntryBytes(ref);
       if (!classBytes) {
         this.cache.set(simpleName, null);
+        this.writeDiskClasses(ref, false);
         return undefined;
       }
       const info = toClassInfo(parseClassFile(classBytes));
       this.cache.set(simpleName, info);
+      this.writeDiskClasses(ref, info);
       return info;
     } catch (err) {
       const source = ref.classDir ? `${ref.classDir}/${ref.entryName}` : `${ref.jarPath}!${ref.entryName}`;
       this.warnings.push(`解析 ${source} 失败:${err instanceof Error ? err.message : String(err)}`);
       this.cache.set(simpleName, null);
       return undefined;
+    }
+  }
+
+  /** jar 的磁盘缓存指纹:路径+mtime+size,同路径替换内容必然失效(Issue #47) */
+  private fingerprintOf(jarPath: string): string | undefined {
+    if (this.jarFingerprints.has(jarPath)) {
+      return this.jarFingerprints.get(jarPath);
+    }
+    const fingerprint = jarFingerprint(jarPath);
+    this.jarFingerprints.set(jarPath, fingerprint);
+    return fingerprint;
+  }
+
+  /** 该 jar 的磁盘缓存 classes 记录(整包读一次缓存进内存;undefined 表示未命中/损坏/无缓存) */
+  private diskClassesOf(fingerprint: string): Record<string, unknown> | undefined {
+    if (this.diskClasses.has(fingerprint)) {
+      return this.diskClasses.get(fingerprint);
+    }
+    const classes = this.diskCache?.readClasses(fingerprint);
+    const value = classes ?? {};
+    if (this.diskCache) {
+      this.diskClasses.set(fingerprint, value);
+    }
+    return classes ? value : undefined;
+  }
+
+  /** 单条目即时写入磁盘缓存;负缓存写 false(全部失败静默,缓存是优化不是依赖) */
+  private writeDiskClasses(ref: EntryRef, info: ClassInfo | false): void {
+    if (!ref.jarPath || !this.diskCache) {
+      return;
+    }
+    try {
+      const fingerprint = this.fingerprintOf(ref.jarPath);
+      if (!fingerprint) {
+        return;
+      }
+      const classes = this.diskClasses.get(fingerprint) ?? this.diskCache.readClasses(fingerprint) ?? {};
+      classes[ref.entryName] = info;
+      this.diskClasses.set(fingerprint, classes);
+      this.diskCache.writeClasses(fingerprint, classes);
+    } catch {
+      // 写缓存失败不影响解析
     }
   }
 

@@ -39,6 +39,10 @@ export interface CliOptions {
   dependencyRepos: string[];
   dependencyJars: string[];
   dependencyMaxJars?: number;
+  /** 跨运行解析缓存目录；undefined 表示沿用配置文件/默认(tmpdir 下按项目根隔离) */
+  cacheDir?: string;
+  /** --no-cache：完全关闭跨运行解析缓存 */
+  noCache: boolean;
   /** Apifox 请求等待上限（毫秒）；导入首次建目录/接口/模型可能较慢 */
   timeoutMs?: number;
   /** Apifox 请求失败后的重试次数；默认 2，0 表示完全关闭 */
@@ -89,6 +93,8 @@ const argumentOptions = {
   "dependency-repo": { type: "string", multiple: true, default: [] },
   "dependency-jar": { type: "string", multiple: true, default: [] },
   "dependency-max-jars": { type: "string" },
+  "cache-dir": { type: "string" },
+  "no-cache": { type: "boolean", default: false },
   "timeout-ms": { type: "string" },
   "retry-count": { type: "string" },
   "openapi-version": { type: "string" },
@@ -167,6 +173,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
       parsed.values["dependency-max-jars"] === undefined
         ? undefined
         : parseNonNegativeInteger(parsed.values["dependency-max-jars"], "--dependency-max-jars"),
+    cacheDir: parseCacheDir(parsed.values["cache-dir"]),
+    noCache: parsed.values["no-cache"] ?? false,
     timeoutMs: parsed.values["timeout-ms"] === undefined ? undefined : parsePositiveInteger(parsed.values["timeout-ms"], "--timeout-ms"),
     retryCount:
       parsed.values["retry-count"] === undefined
@@ -231,6 +239,16 @@ function parseOpenapiVersion(raw: string | undefined): string | undefined {
   }
   if (!raw.trim()) {
     throw new CliError("INVALID_ARGUMENT", "--openapi-version 不能为空", 2);
+  }
+  return raw.trim();
+}
+
+function parseCacheDir(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!raw.trim()) {
+    throw new CliError("INVALID_ARGUMENT", "--cache-dir 不能为空", 2);
   }
   return raw.trim();
 }

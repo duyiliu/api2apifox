@@ -62,6 +62,17 @@ export interface ResolvedConfig {
   /** 依赖 jar 解析总数上限(直接 + 传递依赖);0 表示不做依赖解析 */
   maxDependencyJars: number;
   /**
+   * 跨运行解析缓存目录(Issue #47):源码 CST 与 jar ClassInfo 的磁盘缓存。
+   * undefined 表示按项目根 hash 隔离到 os.tmpdir()/api2apifox-cache/ 下;
+   * 相对路径按项目根解析。想加速 CI 时可固定目录并在流水线间复用。
+   */
+  cacheDir?: string;
+  /**
+   * 跨运行解析缓存总开关(默认开启);false 完全退化为每次全量解析。
+   * 缓存命中产物与全量解析同构,只影响耗时不影响结果。
+   */
+  cacheEnabled?: boolean;
+  /**
    * 是否把工作区内兄弟模块已构建的 target/classes 纳入类型索引(Issue #42)。
    * 默认开启(undefined 视为开启);超大仓库可关闭。缺失/过期目录给出告警,不阻断。
    */

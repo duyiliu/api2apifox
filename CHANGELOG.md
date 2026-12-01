@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- 跨运行解析缓存（#47）：CLI/Skill 的源码 CST 与依赖 jar 类信息缓存到磁盘，冷启动的 `scan`/`export`/`sync` 重复调用跳过未变文件的 java-parser 解析与已解析过的 .class 字节码解析。源码条目按内容哈希寻址（内容不变必然命中、修改必失效，绝无陈旧命中）；jar 条目按「jar 路径 + mtime + size」指纹寻址（同路径替换内容整包弃置重建）；解析失败的文件同样缓存失败记录，避免每轮重复失败解析。默认目录在 `os.tmpdir()/api2apifox-cache/` 下按项目根隔离；`--cache-dir`（配置键 `cacheDir`）可固定目录跨 CI 流水线复用（放项目内请加入 `.gitignore`），`--no-cache`（`cacheEnabled: false`）完全关闭。缓存文件损坏/格式版本不符时静默删除重建，绝不报错、绝不使用脏数据；缓存命中产物与全量解析逐字节一致（21 个样例文件的 spec/endpoints/warnings 全量比对测试固定）。实测 300 个源文件的项目：重复冷启动扫描从 ~1.1s 降到 ~0.67s；扩展端走进程内 `AnalyzeCache`，本缓存只接 CLI/Skill 冷启动链路
+
 ## 0.6.0 (2026-12-01)
 
 ### Added
