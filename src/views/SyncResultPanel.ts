@@ -342,7 +342,7 @@ export class SyncResultPanel {
           <th>分类</th>
           <th class="num">新增</th>
           <th class="num">更新</th>
-          <th class="num">忽略</th>
+          <th class="num">未变化</th>
           <th class="num">失败</th>
           <th class="num">合计</th>
         </tr>
@@ -452,11 +452,12 @@ export class SyncResultPanel {
       const errorCount = (report.errors || []).length;
       const warningCount = (report.warnings || []).length;
       const failed = endpoint.failed + errorCount;
+      const changed = endpoint.created + endpoint.updated + endpoint.failed > 0;
       const banner = el("resultBanner");
       banner.classList.toggle("error", failed > 0);
       banner.classList.toggle("warning", failed === 0 && warningCount > 0);
-      setText("resultTitle", failed > 0 ? "同步完成，但存在失败项" : warningCount > 0 ? "同步完成，有需要关注的警告" : "同步完成");
-      const parts = ["接口新增 " + endpoint.created, "更新 " + endpoint.updated, "忽略 " + endpoint.ignored];
+      setText("resultTitle", failed > 0 ? "同步完成，但存在失败项" : !changed ? "本次无变更" : warningCount > 0 ? "同步完成，有需要关注的警告" : "同步完成");
+      const parts = ["接口新增 " + endpoint.created, "更新 " + endpoint.updated, "未变化 " + endpoint.ignored];
       if (endpoint.failed > 0) { parts.push("失败 " + endpoint.failed); }
       if (errorCount > 0) { parts.push("错误 " + errorCount); }
       if (warningCount > 0) { parts.push("警告 " + warningCount); }
@@ -633,7 +634,7 @@ export class SyncResultPanel {
     }
 
     function summaryTsv() {
-      const lines = ["分类\t新增\t更新\t忽略\t失败\t合计"];
+      const lines = ["分类\t新增\t更新\t未变化\t失败\t合计"];
       for (const row of (report && report.summary) || []) {
         lines.push([row.category, row.created, row.updated, row.ignored, row.failed, row.total].join("\t"));
       }
@@ -668,7 +669,7 @@ export class SyncResultPanel {
     function markdown() {
       if (!report) { return ""; }
       const lines = ["## 同步结果", "", "- 目标：" + report.target, "- 范围：" + report.scope, "- 时间：" + report.finishedAt, "- 冲突策略：" + report.conflict, ""];
-      lines.push("| 分类 | 新增 | 更新 | 忽略 | 失败 | 合计 |", "| --- | ---: | ---: | ---: | ---: | ---: |");
+      lines.push("| 分类 | 新增 | 更新 | 未变化 | 失败 | 合计 |", "| --- | ---: | ---: | ---: | ---: | ---: |");
       for (const row of report.summary) {
         lines.push("| " + mdCell(row.category) + " | " + row.created + " | " + row.updated + " | " + row.ignored + " | " + row.failed + " | " + row.total + " |");
       }

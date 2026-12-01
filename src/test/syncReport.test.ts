@@ -60,8 +60,11 @@ test("汇总计数成表：接口与数据模型始终保留，目录只在有�
     [endpointRow.created, endpointRow.updated, endpointRow.ignored, endpointRow.failed, endpointRow.total],
     [12, 3, 0, 1, 16]
   );
+  // Issue #61:unchanged 是 ignored 的展示别名,同值供展示层用更贴近语义的词
+  assert.equal(endpointRow.unchanged, endpointRow.ignored);
   const schemaRow = report.summary[1];
   assert.deepEqual([schemaRow.created, schemaRow.ignored, schemaRow.total], [0, 8, 8]);
+  assert.equal(schemaRow.unchanged, 8);
   assert.deepEqual(report.errors, ["接口 /api/patients 导入失败"]);
   assert.deepEqual(report.warnings, ["schemaFolderName 已不被支持"]);
 });

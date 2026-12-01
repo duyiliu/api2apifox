@@ -231,7 +231,7 @@ test("buildCliSyncReport 汇总 Apifox 计数并推导项目链接", () => {
   assert.equal(report.scope, "整个项目");
   assert.deepEqual(
     report.summary.filter((row) => row.category === "接口"),
-    [{ category: "接口", created: 1, updated: 2, ignored: 3, failed: 0, total: 6 }]
+    [{ category: "接口", created: 1, updated: 2, ignored: 3, unchanged: 3, failed: 0, total: 6 }]
   );
   assert.equal(report.endpoints[0].folder, "系统/UserController");
   assert.equal(report.endpoints[0].file, "src/main/java/demo/UserController.java");

@@ -20,7 +20,7 @@ export const DEFAULT_SCAN_EXCLUDE: readonly string[] = [
   "**/.*/**",
 ];
 
-export type SyncScopeType = "workspace" | "file" | "endpoint" | "selection";
+export type SyncScopeType = "workspace" | "file" | "endpoint" | "tag" | "path" | "selection";
 
 export interface DeletionScopeInput {
   /** 本次同步是否请求删除(命令行开关或配置文件的最终值) */
