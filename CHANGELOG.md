@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `api2apifox doctor` 只读体检（#48）：逐项检查配置可读性、令牌鉴权（`GET /v1/teams`）、`projectId` 归属（不在时列出可见项目）、本地 Maven 仓库与依赖告警、干跑扫描计数，输出 `OK`/`WARN`/`FAIL` 与修复建议；只发 GET，绝不调用 `import-openapi`，不回显 token 明文。全部通过或仅有 WARN 退出码 0；存在 FAIL 退出码 1、失败信封 `error.code = DOCTOR_CHECKS_FAILED`，逐项结果在 `error.details.checks[]`
 - 按业务模块/Tag 收敛 sync 范围（#61）：CLI 新增 `--tag <名称>` 与 `--path-prefix <前缀>`（`scan`/`export`/`sync` 通用，可重复，与 `--file`/`--endpoint` 组合时取交集）。`--tag` 命中接口归属 Tag（`@Api(tags)`/`@Tag(name)`）或 `x-apifox-folder` 目录名（配置 `rootFolderName` 时完整目录名与末段名都命中）；`--path-prefix` 按 `/` 段边界匹配 OpenAPI path。`result.scope` 返回实际范围（`type` 新增 `tag`/`path`，多筛选组合为 `selection`，`filters[]` 记录生效筛选），`scan` 与 `sync --dry-run` 的 `scope.endpointCount` 口径一致；定向 `sync` 只发送该范围的接口及其引用模型，不再出现全量未变化计数。同步报告（CLI HTML 与扩展结果面板）把 `ignored` 呈现为「未变化」，本次无变化时主标题显示「本次无变更」；数据载荷与汇总行仍保留原始 `ignored` 计数（汇总行新增同值别名 `unchanged`），兼容已有解析方
 - 扩展命令「导出 CLI 配置 / 复制等效命令」（#11）：把工作区级 + 用户级合并后的有效设置单向映射为工作区根 `.api2apifox.json`（不写入 token；`projectName`/`teamName`/`schemaFolderName`/`baseUrl`/`enableCodeLens` 等扩展特有键不导出）；目标文件已存在时逐字段比较并列出漂移清单（含嵌套 `helperProperties.*` 与数组），确认后一键覆盖更新，非法 JSON 与缺字段同样先提示；也可只复制等效 CLI 命令。两端配置仍相互独立，导出不会引入反向读取
 - 解析告警/同步错误接入 Problems 面板（#22）：全量分析后把可归属的解析告警写入 `apifox-helper` 诊断集合——`Controller.method: ...` 定位到接口声明行、`/abs/Foo.java: ...` 定位到文件首行，无文件/行信息的全局告警不生成空路径诊断；同步完成后把能按 `[METHOD] /path`（或结构化 method/path）归属到接口的导入错误以 Error 级挂到声明行。保存 Java 文件触发的防抖全量刷新会同步刷新解析诊断；单文件/单接口子集同步不覆盖其它文件的告警

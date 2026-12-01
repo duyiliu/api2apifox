@@ -68,6 +68,7 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes -
 API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
   --delete-unmatched-resources --format json                 # 镜像同步:先预览将删除的条目
 api2apifox config --project . --format json                  # 查看生效配置
+api2apifox doctor --project . --format json                  # 首次接入体检(只读,不写 Apifox)
 ```
 
 > `VAR=xxx cmd` 是 bash 写法；PowerShell 需先 `$env:API2APIFOX_TOKEN = "APS_xxx"` 再执行命令，cmd 用 `set API2APIFOX_TOKEN=APS_xxx`。
