@@ -166,9 +166,14 @@ async function buildProjectJarIndex(
   const repos = await discoverMavenRepos(
     config.dependencyRepos.map((repo) => (path.isAbsolute(repo) ? repo : path.resolve(config.projectRoot, repo)))
   );
+  // Gradle 通道(#41):与 Maven 仓库发现无关——纯 Gradle 项目可能没有 ~/.m2,
+  // 此前整段被 repos.length 门禁挡住,这类机器会完全跳过依赖解析(Q-11)。
+  const gradleCacheRoot = defaultGradleCacheRoot();
+  const gradleCoords = gradleCacheRoot ? await collectGradleCoordinates(config.projectRoot, signal, warnings) : [];
+
+  const coordinates: { groupId: string; artifactId: string }[] = [];
   if (repos.length) {
     const pomFiles = await findProjectFiles(config.projectRoot, "**/pom.xml", ["**/target/**", "**/.*/**"], 200, signal);
-    const coordinates: { groupId: string; artifactId: string }[] = [];
     for (const pom of pomFiles) {
       throwIfAborted(signal);
       try {
@@ -177,9 +182,8 @@ async function buildProjectJarIndex(
         warnings.push(`pom.xml 不可读:${pom}`);
       }
     }
-    // Gradle 通道(#41):解析 build.gradle(.kts) 坐标 + 定位 ~/.gradle 缓存 jar
-    const gradleCacheRoot = defaultGradleCacheRoot();
-    const gradleCoords = gradleCacheRoot ? await collectGradleCoordinates(config.projectRoot, signal, warnings) : [];
+  }
+  if (coordinates.length || gradleCoords.length) {
     const resolved = await resolveDependencyJars(repos, coordinates, {
       maxJars: config.maxDependencyJars,
       ...(gradleCacheRoot && gradleCoords.length ? { gradleCacheRoot, gradleCoords } : {}),
