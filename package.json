@@ -212,7 +212,12 @@
           "group": "navigation@1",
           "when": "view == apifoxHelper.apiTree"
         },
-        {
+                {
+          "command": "apifoxHelper.syncIncrementalWorkspace",
+          "group": "navigation@4",
+          "when": "view == apifoxHelper.apiTree"
+        },
+{
           "command": "apifoxHelper.checkAllApis",
           "group": "2_selection@1",
           "when": "view == apifoxHelper.apiTree"

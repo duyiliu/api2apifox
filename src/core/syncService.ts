@@ -113,21 +113,28 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
     return { ...base, ...endpointIndex(config, analyzed, [], base.dryRun) };
   }
 
-  // 仅同步变更:新增/已变更进入导入包;schema 摘要变了时全量兜底,保证模型变更不被裁剪掉。
+  // 仅同步变更:新增/已变更进入导入包。components 始终整体随包上传,因此 schema 变更
+  // 不需要全量兜底——裁剪后的包里照样带着新模型。真正需要全量的唯一情形:
+  // 没有任何接口变脏、但模型变了(此时窄包是空的,必须全量把模型变化带上去)。
   // 无基线时本身就是首次同步,导入包保持全量。
   let uploadEndpoints = analyzed.endpoints;
   let uploadSpec = analyzed.spec;
   let incremental = false;
   if (request.incrementalOnly && baselineDiff?.hasBaseline) {
     incremental = true;
-    if (!baselineDiff.schemasChanged) {
-      const dirty = new Set(
-        [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
-      );
-      uploadEndpoints = analyzed.endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    const dirty = new Set(
+      [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
+    );
+    const dirtyEndpoints = analyzed.endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    if (dirtyEndpoints.length) {
+      uploadEndpoints = dirtyEndpoints;
+      uploadSpec = specForEndpoints(analyzed.spec, uploadEndpoints);
+    } else if (!baselineDiff.schemasChanged) {
+      // 接口与模型都没变:裁剪为空,下面的零变化早退会跳过网络请求
+      uploadEndpoints = [];
       uploadSpec = specForEndpoints(analyzed.spec, uploadEndpoints);
     }
-    // schemasChanged 时导入包保持全量(仍是「仅同步变更」语义内的最小安全集)
+    // dirty 为空但 schemasChanged:导入包保持全量(「仅同步变更」语义内传播模型变更的最小安全集)
   }
   if (incremental && !uploadEndpoints.length) {
     // 相对基线零变化:不发请求,结果与 dry-run 同形但 dryRun 标记为 false(调用方确实要求执行)

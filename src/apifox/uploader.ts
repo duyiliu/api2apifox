@@ -319,19 +319,26 @@ export async function syncToApifox(
   const previous = baselineFile?.projects[String(settings.projectId)]?.[scopeKey];
   const baselineDiff = baselineEnabled ? diffBaseline(previous, spec, endpoints) : undefined;
 
-  // 仅同步变更:新增/已变更进入导入包;schema 摘要变了退回全量(模型变更无法按路由裁剪)
+  // 仅同步变更:新增/已变更进入导入包。components 始终整体随包上传,schema 变更不需要全量兜底;
+  // 唯一需要全量的情形是没有任何接口变脏、但模型变了(窄包为空,模型变化必须靠全量带上去)。
   let uploadEndpoints = endpoints;
   let uploadSpec = spec;
   let incremental = false;
   if (options.incrementalOnly && baselineDiff?.hasBaseline) {
     incremental = true;
-    if (!baselineDiff.schemasChanged) {
-      const dirty = new Set(
-        [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
-      );
-      uploadEndpoints = endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    const dirty = new Set(
+      [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
+    );
+    const dirtyEndpoints = endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    if (dirtyEndpoints.length) {
+      uploadEndpoints = dirtyEndpoints;
+      uploadSpec = specForEndpoints(spec, uploadEndpoints);
+    } else if (!baselineDiff.schemasChanged) {
+      // 接口与模型都没变:裁剪为空,下面的零变化早退会跳过网络请求
+      uploadEndpoints = [];
       uploadSpec = specForEndpoints(spec, uploadEndpoints);
     }
+    // dirty 为空但 schemasChanged:导入包保持全量(模型变更必须随全量包传播)
   }
 
   if (incremental && !uploadEndpoints.length) {
