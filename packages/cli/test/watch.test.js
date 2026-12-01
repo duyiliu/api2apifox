@@ -32,6 +32,22 @@ test("#51 matchesWatchScope:include/exclude 与 .java 后缀口径", () => {
   assert.equal(matchesWatchScope(`${root}/mod/src/main/java/com/x/notes.txt`, include, exclude, root), false);
 });
 
+test("#51 matchesWatchScope:与 scan 同一 matcher(花括号/extglob/反斜杠/dot)", () => {
+  const { matchesWatchScope } = WATCH;
+  const root = "/proj";
+  // 花括号:scan 支持 {src,test},watch 的手写正则曾把它当字面量(Q-10)
+  assert.equal(matchesWatchScope(`${root}/src/main/java/C.java`, ["{src,test}/**/*.java"], [], root), true);
+  assert.equal(matchesWatchScope(`${root}/docs/C.java`, ["{src,test}/**/*.java"], [], root), false);
+  // extglob
+  assert.equal(matchesWatchScope(`${root}/mod/src/main/java/C.java`, ["**/@(main|test)/**/*.java"], [], root), true);
+  // exclude 里的花括号
+  assert.equal(matchesWatchScope(`${root}/mod/target/classes/C.java`, [], ["**/{target,build}/**"], root), false);
+  // Windows 反斜杠写法:未命中时按正斜杠重试(与 scan 的兜底一致)
+  assert.equal(matchesWatchScope(`${root}/src/main/java/C.java`, ["src\\main\\java\\**\\*.java"], [], root), true);
+  // dot:true 与 scan 一致:隐藏目录里的 .java 同样属于 include 口径
+  assert.equal(matchesWatchScope(`${root}/.hidden/C.java`, ["**/*.java"], [], root), true);
+});
+
 test("#51 runWatch:防抖合并多次变更为一轮", async () => {
   const { runWatch } = WATCH;
   let onChange;
