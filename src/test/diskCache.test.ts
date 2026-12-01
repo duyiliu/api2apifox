@@ -5,7 +5,7 @@ import * as path from "node:path";
 import * as zlib from "node:zlib";
 import { test } from "node:test";
 import { CST_SCHEMA_VERSION, DiskParseCache, DiskJarCache, defaultCacheRoot, jarFingerprint, resolveCacheDir } from "../core/diskCache";
-import { JarClassIndex } from "../java/jarIndex";
+import { JarClassIndex, JarDiskCache } from "../java/jarIndex";
 import { parseJava } from "../java/typeIndex";
 
 function tempDir(prefix: string): string {
@@ -216,4 +216,108 @@ test("diskCache:手工破坏 jar 缓存文件后照常解析(静默重建)", () 
   assert.ok(b, "破坏的缓存不能影响解析结果");
   assert.equal(b!.qualifiedName, "com.x.Demo");
   second.dispose();
+});
+
+/* ---------------- Q-14:jar 缓存写入合并与淘汰 ---------------- */
+
+/** 统计写次数与写体量的 JarDiskCache 装饰器(last 为单次末次写的体量基准) */
+function countingCache(inner: JarDiskCache): JarDiskCache & { writes: number; bytes: number; last: number } {
+  const counter = {
+    writes: 0,
+    bytes: 0,
+    last: 0,
+    readClasses: (fingerprint: string) => inner.readClasses(fingerprint),
+    writeClasses: (fingerprint: string, classes: Record<string, unknown>) => {
+      counter.writes += 1;
+      counter.last = JSON.stringify(classes).length;
+      counter.bytes += counter.last;
+      inner.writeClasses(fingerprint, classes);
+    },
+  };
+  return counter;
+}
+
+test("diskCache:多条目 jar 冷跑写合并为常数次,dispose 后仍能命中(Q-14)", () => {
+  const dir = tempDir("api2apifox-jar-cache-");
+  const cacheDir = tempDir("api2apifox-jar-store-");
+  const entries = Array.from({ length: 10 }, (_, i) => ({
+    entry: `com/x/Demo${i}.class`,
+    fqcn: `com.x.Demo${i}`,
+  }));
+  const jar = writeJar(dir, "multi.jar", entries);
+  const counter = countingCache(new DiskJarCache(cacheDir));
+  const first = JarClassIndex.build([jar], [], counter);
+  // 同一 jar 内连续 miss 的冷跑:旧实现每条目整包重写(10 次、体量随已写入条数线性涨)
+  for (let i = 0; i < 10; i++) {
+    assert.ok(first.lookup(`Demo${i}`), `Demo${i} 应解析成功`);
+  }
+  assert.equal(counter.writes, 0, "解析中途不得即时落盘(写入合并后才批量 flush)");
+  first.dispose();
+  assert.ok(counter.writes <= 2, `整个冷跑落盘次数必须是常数,实际 ${counter.writes}`);
+  // 累计写体量应贴近末态体量(≤2 倍);旧 O(K²) 写法约为 10 × 平均半满体量
+  assert.ok(
+    counter.bytes <= counter.last * 2,
+    `累计写体量 ${counter.bytes} 应贴近末态单次体量 ${counter.last}(合并写);逐条重写会数倍放大`
+  );
+  // dispose 落盘后跨实例命中(冷启动语义不变)
+  const second = JarClassIndex.build([jar], [], new DiskJarCache(cacheDir));
+  assert.equal(second.lookup("Demo3")!.qualifiedName, "com.x.Demo3");
+  second.dispose();
+});
+
+test("diskCache:负缓存语义不变——跨实例命中 false 条目且不产生任何落盘(Q-14)", () => {
+  const dir = tempDir("api2apifox-jar-cache-");
+  const cacheDir = tempDir("api2apifox-jar-store-");
+  const jar = writeJar(dir, "neg.jar", [{ entry: "com/x/Demo.class", fqcn: "com.x.Demo" }]);
+  // 直接播种负缓存(false = 该条目已确认解析不出类型),验证合并写改造后命中语义不变
+  const disk = new DiskJarCache(cacheDir);
+  disk.writeClasses(jarFingerprint(jar), { "com/x/Demo.class": false });
+  const counter = countingCache(disk);
+  const idx = JarClassIndex.build([jar], [], counter);
+  assert.equal(idx.lookup("Demo"), undefined, "负缓存命中必须返回 undefined");
+  idx.dispose();
+  assert.equal(counter.writes, 0, "负缓存命中的一轮不应解析也不应落盘");
+  // 对照:无负缓存时同一个类名能正常解析出来(证明上面确实是负缓存在生效而非 jar 本身坏)
+  const plain = JarClassIndex.build([jar], [], new DiskJarCache(tempDir("api2apifox-jar-empty-")));
+  assert.ok(plain.lookup("Demo"), "干净缓存下同一条目应解析成功");
+  plain.dispose();
+});
+
+test("diskCache:jar 缓存目录超 2000 条按 mtime 淘汰到 1500(Q-14)", () => {
+  const cacheDir = tempDir("api2apifox-jar-store-");
+  const jarDir = path.join(cacheDir, "jar-v1");
+  fs.mkdirSync(jarDir, { recursive: true });
+  // 造 2005 个假指纹文件,mtime 递增(索引越小越旧)
+  for (let i = 0; i < 2005; i++) {
+    const f = path.join(jarDir, `${String(i).padStart(4, "0")}.json.gz`);
+    fs.writeFileSync(f, Buffer.from("stale"));
+    fs.utimesSync(f, 1000000 + i, 1000000 + i);
+  }
+  const cache = new DiskJarCache(cacheDir);
+  cache.writeClasses("fresh-fingerprint", { "com/x/Demo.class": false });
+  const remaining = fs.readdirSync(jarDir).filter((f) => f.endsWith(".json.gz"));
+  assert.ok(remaining.length <= 1501, `淘汰后应收敛到 1500 量级,实际 ${remaining.length}`);
+  assert.ok(remaining.length >= 1500, "不应误删到低于淘汰目标");
+  assert.ok(!remaining.includes("0000.json.gz"), "最旧的文件应被淘汰");
+  assert.ok(remaining.includes("2004.json.gz"), "最新的文件应保留");
+});
+
+/* ---------------- Q-15:缓存文件与目录权限收紧 ---------------- */
+
+test("diskCache:缓存文件 0600、目录 0700(Q-15,POSIX)", { skip: process.platform === "win32" }, () => {
+  const cacheDir = tempDir("api2apifox-perm-store-");
+  const parse = new DiskParseCache(cacheDir);
+  const src = "class Perm {}";
+  parse.set("/proj/Perm.java", src, parseJava("/proj/Perm.java", src));
+  const parseDir = path.join(cacheDir, `parse-v${CST_SCHEMA_VERSION}`);
+  assert.equal(fs.statSync(parseDir).mode & 0o777, 0o700, "parse 缓存目录必须 0700");
+  const parseFile = path.join(parseDir, fs.readdirSync(parseDir)[0]);
+  assert.equal(fs.statSync(parseFile).mode & 0o777, 0o600, "parse 缓存文件必须 0600");
+
+  const jar = new DiskJarCache(cacheDir);
+  jar.writeClasses("fp", { "com/x/Demo.class": false });
+  const jarDir = path.join(cacheDir, "jar-v1");
+  assert.equal(fs.statSync(jarDir).mode & 0o777, 0o700, "jar 缓存目录必须 0700");
+  const jarFile = path.join(jarDir, fs.readdirSync(jarDir)[0]);
+  assert.equal(fs.statSync(jarFile).mode & 0o777, 0o600, "jar 缓存文件必须 0600");
 });

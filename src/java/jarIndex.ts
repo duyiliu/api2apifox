@@ -404,6 +404,8 @@ export class JarClassIndex {
   private readonly jarCache = new Map<string, { src: ZipSource; entries: Map<string, ZipEntryMeta> } | null>();
   private readonly jarFingerprints = new Map<string, string>();
   private readonly diskClasses = new Map<string, Record<string, unknown>>();
+  /** 待落盘的 jar 指纹(Q-14):条目写合并进内存后在 flush/dispose 批量落盘,避免每条目整包重写 */
+  private readonly dirtyFingerprints = new Set<string>();
 
   constructor(private readonly diskCache?: JarDiskCache) {}
 
@@ -543,12 +545,12 @@ export class JarClassIndex {
       const classBytes = this.readEntryBytes(ref);
       if (!classBytes) {
         this.cache.set(simpleName, null);
-        this.writeDiskClasses(ref, false);
+        this.recordDiskEntry(ref, false);
         return undefined;
       }
       const info = toClassInfo(parseClassFile(classBytes));
       this.cache.set(simpleName, info);
-      this.writeDiskClasses(ref, info);
+      this.recordDiskEntry(ref, info);
       return info;
     } catch (err) {
       const source = ref.classDir ? `${ref.classDir}/${ref.entryName}` : `${ref.jarPath}!${ref.entryName}`;
@@ -581,8 +583,12 @@ export class JarClassIndex {
     return classes ? value : undefined;
   }
 
-  /** 单条目即时写入磁盘缓存;负缓存写 false(全部失败静默,缓存是优化不是依赖) */
-  private writeDiskClasses(ref: EntryRef, info: ClassInfo | false): void {
+  /**
+   * 条目结果合并进内存写缓冲并标记 jar 待落盘(Q-14);负缓存写 false。
+   * 不再每条目即时整包重写——K 个条目的冷跑若即时重写,累计 I/O 是 O(K²);
+   * 批量落盘在 flush()/dispose() 进行(全部失败静默,缓存是优化不是依赖)。
+   */
+  private recordDiskEntry(ref: EntryRef, info: ClassInfo | false): void {
     if (!ref.jarPath || !this.diskCache) {
       return;
     }
@@ -594,10 +600,32 @@ export class JarClassIndex {
       const classes = this.diskClasses.get(fingerprint) ?? this.diskCache.readClasses(fingerprint) ?? {};
       classes[ref.entryName] = info;
       this.diskClasses.set(fingerprint, classes);
-      this.diskCache.writeClasses(fingerprint, classes);
+      this.dirtyFingerprints.add(fingerprint);
     } catch {
-      // 写缓存失败不影响解析
+      // 缓存失败不影响解析
     }
+  }
+
+  /**
+   * 把待落盘的 jar 缓存批量写盘(Q-14):每个脏 jar 整包写一次,冷跑全程每 jar 至多一次写。
+   * 进程崩溃未 flush 只是丢缓存(下次重算),不影响正确性;dispose 自动调用。
+   */
+  flush(): void {
+    if (!this.diskCache || !this.dirtyFingerprints.size) {
+      return;
+    }
+    for (const fingerprint of this.dirtyFingerprints) {
+      const classes = this.diskClasses.get(fingerprint);
+      if (!classes) {
+        continue;
+      }
+      try {
+        this.diskCache.writeClasses(fingerprint, classes);
+      } catch {
+        // 写缓存失败不影响解析
+      }
+    }
+    this.dirtyFingerprints.clear();
   }
 
   /** 读取条目字节:目录型类站点直接读文件,jar 型走 zip 定位读 */
@@ -617,8 +645,9 @@ export class JarClassIndex {
     return readZipEntryFrom(jar.src.read, entry);
   }
 
-  /** 释放所有持有的 jar fd;索引被替换/丢弃前调用,避免长会话 fd 泄漏 */
+  /** 释放所有持有的 jar fd 并落盘待写缓存;索引被替换/丢弃前调用,避免长会话 fd 泄漏 */
   dispose(): void {
+    this.flush();
     for (const jar of this.jarCache.values()) {
       jar?.src.close();
     }

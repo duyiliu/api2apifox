@@ -41,12 +41,14 @@ export function jarFingerprint(jarPath: string): string {
 
 function writeGzAtomic(file: string, payload: unknown): void {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // 权限收紧(Q-15):slim CST 可重建几乎全部源码 token,缓存不得 world-readable。
+    // recursive 创建的每一级目录都吃 mode;rename 保留 tmp 的权限,故权限设在写 tmp 时
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     // gzip level 1:CST JSON 高度重复,level 1 已到 ~5% 体积且压缩耗时可忽略(相对解析)
     const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 1 });
     const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     try {
-      fs.writeFileSync(tmp, gz);
+      fs.writeFileSync(tmp, gz, { mode: 0o600 });
       fs.renameSync(tmp, file);
     } catch {
       try {
@@ -202,6 +204,7 @@ interface JarEnvelope {
  */
 export class DiskJarCache {
   private readonly dir: string;
+  private swept = false;
 
   constructor(cacheDir: string) {
     this.dir = path.join(cacheDir, `jar-v${CLASS_SCHEMA_VERSION}`);
@@ -226,8 +229,45 @@ export class DiskJarCache {
   writeClasses(fingerprint: string, classes: Record<string, unknown>): void {
     try {
       writeGzAtomic(this.fileOf(fingerprint), { v: CLASS_SCHEMA_VERSION, fingerprint, classes });
+      if (!this.swept) {
+        this.swept = true;
+        this.sweep();
+      }
     } catch {
       // 写不进不影响分析
+    }
+  }
+
+  /**
+   * 无界增长防护(Q-14):jar 每次换内容(SNAPSHOT、版本升级)指纹变更,旧指纹文件
+   * 不会自然消失;与 parse 缓存同口径——条目超 2000 时按 mtime 淘汰到 1500。
+   * 首次写时触发一次(失败静默,纯优化)。
+   */
+  private sweep(): void {
+    try {
+      const files = fs
+        .readdirSync(this.dir)
+        .filter((f) => f.endsWith(".json.gz"))
+        .map((f) => {
+          try {
+            return { name: f, mtime: fs.statSync(path.join(this.dir, f)).mtimeMs };
+          } catch {
+            return { name: f, mtime: 0 };
+          }
+        });
+      if (files.length <= 2000) {
+        return;
+      }
+      files.sort((a, b) => a.mtime - b.mtime);
+      for (const victim of files.slice(0, files.length - 1500)) {
+        try {
+          fs.unlinkSync(path.join(this.dir, victim.name));
+        } catch {
+          // 删除失败忽略
+        }
+      }
+    } catch {
+      // 目录不可读时放弃清理
     }
   }
 }
