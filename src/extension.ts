@@ -24,6 +24,8 @@ import { buildSyncPreflightDetail, deletionPreviewSummary, syncTargetLabel } fro
 import { DeletionPreview } from "./openapi/deletionPreview";
 import { resolveDeletionScope } from "./core/deletionScope";
 import { buildSyncReport, projectWebUrl } from "./ui/syncResult";
+import { importErrorEntries, problemEntriesOf } from "./ui/problems";
+import { ProblemsPanel } from "./diagnostics";
 
 const cache = new AnalyzeCache();
 
@@ -268,6 +270,9 @@ function withoutIgnoredSources(uris: vscode.Uri[], keepCheckoutOf?: vscode.Uri):
 
 export function activate(context: vscode.ExtensionContext): void {
   const secrets = context.secrets;
+  // 解析告警 / 同步错误的 Problems 面板入口(集合名 apifox-helper)
+  const problems = new ProblemsPanel();
+  context.subscriptions.push(problems);
   // 同步命令的上下文键:同步期间禁用入口,结束后恢复
   const setSyncingContext = (syncing: boolean) => {
     void vscode.commands.executeCommand("setContext", "apifoxHelper.syncing", syncing).then(undefined, () => undefined);
@@ -428,7 +433,13 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.window.showWarningMessage(singleFile ? "该文件不可读" : "没有扫描到任何 Java 源文件(检查 include/exclude 配置)");
       return undefined;
     }
-    return cache.analyze(files, await analyzeOptions());
+    const analyzed = await cache.analyze(files, await analyzeOptions());
+    // 全量分析后刷新 Problems 面板:保存 Java 文件触发的防抖刷新走这里。
+    // 单文件/单接口同步只解析子集,不能用它覆盖其它文件的告警。
+    if (!singleFile) {
+      problems.setAnalysis(problemEntriesOf(analyzed.warnings, analyzed.endpoints));
+    }
+    return analyzed;
   };
 
   type SyncOptions = {
@@ -527,6 +538,8 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           // 整个工作区才透传 workspaceScope:子集同步打开删除会删掉没选中的接口
           const outcome = await syncToApifox(client, settings, analyzed, { workspaceScope: options.workspaceScope === true });
+          // 导入错误能归属到接口时挂到声明行;解析告警已在 analyzeWorkspace 全量分析时写入。
+          problems.setSyncErrors(importErrorEntries(outcome.errors, analyzed.endpoints));
           // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
           SyncResultPanel.createOrShow(
             buildSyncReport({
