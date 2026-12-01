@@ -218,8 +218,11 @@ async function buildProjectJarIndex(
   return index.size ? { index, warnings } : { warnings: [...warnings, ...index.warnings] };
 }
 
-/** 收集工作区 Gradle 构建脚本里的依赖坐标(Issue #41);解析告警并入 warnings */
-async function collectGradleCoordinates(
+/**
+ * 收集工作区 Gradle 构建脚本里的依赖坐标(Issue #41);解析告警并入 warnings。
+ * 导出供扩展端复用,避免 CLI / 扩展两条依赖索引链路各写一份解析逻辑。
+ */
+export async function collectGradleCoordinates(
   projectRoot: string,
   signal: AbortSignal | undefined,
   warnings: string[]

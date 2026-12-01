@@ -26,7 +26,16 @@ import { createSingleFlight } from "./core/singleFlight";
 import { createAutoSyncController, AutoSyncOutcome, AutoSyncRunResult } from "./core/autoSync";
 import { hasImportFailures, previewDeletionsWithClient } from "./core/syncService";
 import { loadSpringPathPrefixes, resetSpringPathPrefixCache, SpringPathPrefixes } from "./core/projectScanner";
-import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDependencyJars } from "./java/jarIndex";
+import {
+  defaultGradleCacheRoot,
+  discoverMavenRepos,
+  discoverWorkspaceModuleClassDirs,
+  GradleCoordinate,
+  JarClassIndex,
+  parsePomDependencies,
+  resolveDependencyJars,
+} from "./java/jarIndex";
+import { collectGradleCoordinates } from "./core/projectAnalyzer";
 import { createGitEntryProbe, findNestedCheckoutRoot, isInHiddenDirectory, isSkippedCheckout } from "./java/scanScope";
 import { buildSyncPreflightDetail, deletionPreviewSummary, syncTargetLabel } from "./ui/syncPreflight";
 import { DeletionPreview } from "./openapi/deletionPreview";
@@ -118,7 +127,23 @@ async function springPrefixes(): Promise<SpringPathPrefixes | undefined> {
   return folders.length ? loadSpringPathPrefixes(folders) : undefined;
 }
 
-function jarIndexCacheKey(configSignature: string, jars: string[]): string {
+/**
+ * 依赖索引类提示每次保存都会重算一次,直接弹通知会变成骚扰:同一内容只提示一次,
+ * 内容变化(模块名/告警文本变化)或会话内超过 50 条后重新允许提示。
+ */
+const shownJarIndexWarnings = new Set<string>();
+function warnJarIndexOnce(message: string): void {
+  if (shownJarIndexWarnings.has(message)) {
+    return;
+  }
+  if (shownJarIndexWarnings.size >= 50) {
+    shownJarIndexWarnings.clear();
+  }
+  shownJarIndexWarnings.add(message);
+  vscode.window.showWarningMessage(`api2apifox:${message}`);
+}
+
+function jarIndexCacheKey(configSignature: string, jars: string[], classDirs: string[]): string {
   const parts: string[] = [configSignature];
   for (const j of jars) {
     try {
@@ -128,13 +153,28 @@ function jarIndexCacheKey(configSignature: string, jars: string[]): string {
       parts.push(`${j}|missing`);
     }
   }
+  // 目录型类站点(target/classes)新增/删除类文件时目录 mtime 变化,必须进指纹
+  for (const d of classDirs) {
+    try {
+      parts.push(`${d}|${fs.statSync(d).mtimeMs}`);
+    } catch {
+      parts.push(`${d}|missing`);
+    }
+  }
   return parts.join("\n");
 }
 
-/** 构建依赖 jar 的类索引(源码之外的类型按需从 .class 解析,如框架的 ResponseDto) */
+/** 构建依赖 jar / 目录的类索引(源码之外的类型按需从 .class 解析,如框架的 ResponseDto) */
 async function buildJarClassIndex(): Promise<JarClassIndex | undefined> {
   const settings = getSettings();
-  const configSignature = [...settings.dependencyJars, ...settings.dependencyRepos].join("\n");
+  const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+  // workspaceModules 开关决定是否把兄弟模块 target/classes 纳入索引,必须进缓存指纹,
+  // 否则切换设置后会复用旧索引(与 CLI 的 config.workspaceModules 同义)。
+  const configSignature = [
+    ...settings.dependencyJars,
+    ...settings.dependencyRepos,
+    `workspaceModules=${settings.workspaceModules !== false}`,
+  ].join("\n");
   const jars: string[] = [];
   // 1. 显式 jar 优先
   for (const j of settings.dependencyJars) {
@@ -146,14 +186,33 @@ async function buildJarClassIndex(): Promise<JarClassIndex | undefined> {
       // 忽略无效路径
     }
   }
-  // 2. 仓库 + 工作区 pom 坐标
   const repos = await cachedMavenRepos(settings.dependencyRepos);
+  // 2. Gradle 通道(#41):与 Maven 并列,不依赖 pom 坐标;坐标解析复用 CLI 的同一实现
+  const gradleCacheRoot = defaultGradleCacheRoot();
+  const gradleCoords: GradleCoordinate[] = [];
+  if (gradleCacheRoot) {
+    const seen = new Set<string>();
+    const gradleWarnings: string[] = [];
+    for (const root of workspaceRoots) {
+      for (const coord of await collectGradleCoordinates(root, undefined, gradleWarnings)) {
+        const key = `${coord.groupId}:${coord.artifactId}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          gradleCoords.push(coord);
+        }
+      }
+    }
+    if (gradleWarnings.length) {
+      warnJarIndexOnce(gradleWarnings.join(";"));
+    }
+  }
+  // 3. 仓库 + 工作区 pom 坐标
+  const coords: { groupId: string; artifactId: string }[] = [];
   if (repos.length) {
     const poms = await cachedPomFiles();
     if (poms.length >= MAX_POMS) {
       vscode.window.showWarningMessage(`pom.xml 数量达到上限 ${MAX_POMS},部分模块的依赖 jar 未纳入识别(可用 dependencyJars 显式补充)`);
     }
-    const coords: { groupId: string; artifactId: string }[] = [];
     for (const p of withoutIgnoredSources(poms)) {
       try {
         coords.push(...parsePomDependencies(await fs.promises.readFile(p.fsPath, "utf8")));
@@ -161,29 +220,50 @@ async function buildJarClassIndex(): Promise<JarClassIndex | undefined> {
         // 不可读跳过
       }
     }
-    if (coords.length) {
-      const { jars: resolved, warnings: depWarnings } = await resolveDependencyJars(repos, coords, {
-        maxJars: settings.maxDependencyJars,
-      });
-      if (depWarnings.length) {
-        vscode.window.showWarningMessage(`api2apifox:${depWarnings.join(";")}`);
+  }
+  if (coords.length || gradleCoords.length) {
+    const { jars: resolved, warnings: depWarnings } = await resolveDependencyJars(repos, coords, {
+      maxJars: settings.maxDependencyJars,
+      ...(gradleCacheRoot && gradleCoords.length ? { gradleCacheRoot, gradleCoords } : {}),
+    });
+    if (depWarnings.length) {
+      vscode.window.showWarningMessage(`api2apifox:${depWarnings.join(";")}`);
+    }
+    jars.push(...resolved);
+  }
+  // 4. 工作区兄弟模块(target/classes,#42):jar 优先,目录仅在 jar 未命中时兜底
+  const classDirs: string[] = [];
+  if (settings.workspaceModules !== false) {
+    const missing: string[] = [];
+    for (const root of workspaceRoots) {
+      for (const module of await discoverWorkspaceModuleClassDirs(root)) {
+        if (module.classDir) {
+          classDirs.push(module.classDir);
+        } else {
+          missing.push(module.name);
+        }
       }
-      jars.push(...resolved);
+    }
+    if (missing.length) {
+      const shown = missing.slice(0, 5).join("、");
+      warnJarIndexOnce(
+        `${missing.length} 个工作区模块未发现 target/classes(未构建或未 mvn compile):${shown}${missing.length > 5 ? " 等" : ""}`
+      );
     }
   }
-  // jar 集合与文件指纹未变时复用会话缓存,大仓保存刷新不再同步重读
-  const key = jarIndexCacheKey(configSignature, jars);
+  // jar/目录集合与文件指纹未变时复用会话缓存,大仓保存刷新不再同步重读
+  const key = jarIndexCacheKey(configSignature, jars, classDirs);
   activeJarIndexKey = key;
   if (jarIndexCache && jarIndexCache.key === key) {
     return jarIndexCache.index;
   }
   // 索引持有各 jar 的 fd,被替换前先释放
   jarIndexCache?.index?.dispose();
-  if (!jars.length) {
+  if (!jars.length && !classDirs.length) {
     jarIndexCache = { key, index: undefined };
     return undefined;
   }
-  const idx = JarClassIndex.build(jars);
+  const idx = JarClassIndex.build(jars, classDirs);
   const result = idx.size ? idx : undefined;
   if (!result) {
     idx.dispose();
@@ -666,6 +746,7 @@ export function activate(context: vscode.ExtensionContext): void {
     "apifoxHelper.maxDependencyJars",
     "apifoxHelper.dependencyRepos",
     "apifoxHelper.dependencyJars",
+    "apifoxHelper.workspaceModules",
     "apifoxHelper.openapiInfoVersion",
   ];
   let configRefreshTimer: ReturnType<typeof setTimeout> | undefined;

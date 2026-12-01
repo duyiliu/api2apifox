@@ -30,6 +30,7 @@
 - `engines.node` 与文档统一为 `>=20`；README 修正 Cursor 安装说明（扩展未上架 Open VSX 时用 vsix），补充 Skill 升级/卸载/离线安装与 Windows 示例
 
 ### Fixed
+- 扩展端接上 `workspaceModules` 与 Gradle 依赖解析（#42 / #41，Q-8 / Q-9）：扩展自己的 `buildJarClassIndex` 现在把工作区兄弟模块已构建的 `target/classes` 作为目录型类站点、并把 `build.gradle(.kts)` 坐标按 `~/.gradle` 缓存定位到的 jar 交给 `JarClassIndex`，与 CLI 走同一套解析实现。此前两条链路只接在 CLI，VS Code 里 `apifoxHelper.workspaceModules` 是空转设置、Gradle 项目也解析不到依赖类型。`apifoxHelper.workspaceModules` 同时纳入设置监听（改动触发接口树刷新），索引指纹包含目录型类站点与开关状态，切换后不复用旧索引
 - `.gitattributes` 只将 `runtime/*.cjs` 标记为二进制，`release.json` 恢复文本以便 diff 可读
 - 条目数超 65535 的 fat jar 不再静默截断依赖类型索引（#52）：central directory 改为解析到目录区耗尽为止，不再受 EOCD 的 16 位条目数限制；同时识别 zip64 EOCD locator/record（`PK\x06\x07`/`PK\x06\x06`）读取真实条目数与 8 位 cd 尺寸/偏移。条目数与声明不一致、或 central directory 中途签名不符/记录被截断时，`warnings` 给出可定位的告警（含 jar 路径、实际/声明条数、中断原因与「zip64 或文件损坏?」提示）；条目数小于 65535 的既有 jar 索引结果与告警均不变
 
