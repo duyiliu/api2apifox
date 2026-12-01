@@ -153,15 +153,48 @@ function jarIndexCacheKey(configSignature: string, jars: string[], classDirs: st
       parts.push(`${j}|missing`);
     }
   }
-  // 目录型类站点(target/classes)新增/删除类文件时目录 mtime 变化,必须进指纹
   for (const d of classDirs) {
-    try {
-      parts.push(`${d}|${fs.statSync(d).mtimeMs}`);
-    } catch {
-      parts.push(`${d}|missing`);
-    }
+    parts.push(`${d}|${classDirFingerprint(d)}`);
   }
   return parts.join("\n");
+}
+
+/**
+ * 目录型类站点的内容指纹：递归取 `.class` 的数量与最大 mtime。
+ *
+ * 不能用目录自身 mtime —— 原地重写 `.class`（重新 mvn/gradle compile）不会改变
+ * 父目录 mtime，旧实现会让索引与 AnalyzeCache 都继续复用旧 schema（Q-12，静默错误输出）。
+ */
+function classDirFingerprint(dir: string): string {
+  let maxMtime = 0;
+  let count = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(".class")) {
+        count += 1;
+        try {
+          const st = fs.statSync(full);
+          if (st.mtimeMs > maxMtime) {
+            maxMtime = st.mtimeMs;
+          }
+        } catch {
+          // 并发删除：忽略该文件即可
+        }
+      }
+    }
+  }
+  return `${count}|${maxMtime}`;
 }
 
 /** 构建依赖 jar / 目录的类索引(源码之外的类型按需从 .class 解析,如框架的 ResponseDto) */

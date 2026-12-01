@@ -31,6 +31,7 @@
 - `engines.node` 与文档统一为 `>=20`；README 修正 Cursor 安装说明（扩展未上架 Open VSX 时用 vsix），补充 Skill 升级/卸载/离线安装与 Windows 示例
 
 ### Fixed
+- 扩展端兄弟模块 `target/classes` 索引随重新编译失效（Q-12）：缓存的目录指纹改为递归收集 `.class` 的数量与最大 mtime，原地重写 class 文件（父目录 mtime 不变）也会触发索引与 `AnalyzeCache` 重建，避免同一 VS Code 会话里继续输出并同步旧 DTO schema
 - `@ApiParam(example)` 现在会写进 OpenAPI parameter 的 `example`（#57）：此前只读取了 `description`，swagger 2 参数示例被静默丢弃；优先级 `@Parameter(example)` > `@ApiParam(example)` > `@Schema/@ApiModelProperty(example)`
 - `watch` 的 include/exclude 判定改用与扫描链路相同的 micromatch（fast-glob 内部引擎，Q-10）：花括号（`{src,test}`）、extglob（`@(main|test)`）、字符类与反斜杠路径写法现在与 `scan` 语义一致；此前手写正则只支持 `*`/`**`/`?`，这些写法会静默漏掉本应监听的变更
 - 纯 Gradle 项目不再因缺少 Maven 仓库而跳过依赖解析（Q-11）：Gradle 坐标收集与缓存 jar 定位从 `repos.length` 门禁中移出，机器上没有 `~/.m2` / IDE 本地仓库时也能从 `~/.gradle` 缓存解析依赖类型

@@ -647,6 +647,25 @@ public class LibController {
       assert.deepEqual(harness.errors, [], "同步不应失败");
     });
 
+    await t.test("重新编译兄弟模块后索引与 schema 失效(Q-12)", async () => {
+      harness.requests.length = 0;
+      // 原地重写 .class（新增字段）：父目录 mtime 不变，只有文件 mtime 变化。
+      const classDir = path.join(harness.root, "mod-b/target/classes");
+      writeClassFile(classDir, "com.b.SharedDto", "bField2");
+      const classFile = path.join(classDir, "com/b/SharedDto.class");
+      const later = new Date(Date.now() + 2000);
+      fs.utimesSync(classFile, later, later);
+
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      const spec = lastImportedSpec(harness);
+      const props = spec.components?.schemas?.SharedDto?.properties;
+      assert.ok(
+        props?.bField2,
+        `重新编译后必须用新索引（目录 mtime 不变也要失效）:${JSON.stringify(props)}`
+      );
+      assert.equal(props?.bField, undefined, "旧索引的字段不应残留");
+    });
+
     await t.test("workspaceModules=false:不再读取 target/classes", async () => {
       harness.requests.length = 0;
       harness.config.workspaceModules = false;
