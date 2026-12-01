@@ -16,11 +16,9 @@ import { resolveDeletionScope } from "../core/deletionScope";
 import {
   BaselineDiff,
   BaselineStore,
-  diffBaseline,
-  loadBaselineFile,
-  operationKey,
-  specForEndpoints,
-  updateBaseline,
+  INCREMENTAL_DELETION_NOTICE,
+  planBaselineSync,
+  writeBackBaseline,
 } from "../core/syncBaseline";
 
 export const TOKEN_HELP_URL = "https://apifox.com/help/settings/personal-access-token";
@@ -314,36 +312,23 @@ export async function syncToApifox(
     return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [], retries: [] };
   }
 
-  // 本地基线差异(Issue #9):纯本地比对,先于一切网络操作
-  const scopeKey = options.baselineScopeKey ?? "workspace";
-  const baselineEnabled = settings.syncBaseline !== false && options.baselineStore !== undefined;
-  const baselineFile = baselineEnabled && options.baselineStore ? loadBaselineFile(options.baselineStore) : undefined;
-  const previous = baselineFile?.projects[String(settings.projectId)]?.[scopeKey];
-  const baselineDiff = baselineEnabled ? diffBaseline(previous, spec, endpoints) : undefined;
+  // 本地基线差异(Issue #9):纯本地比对,先于一切网络操作。
+  // 编排(判定/裁剪/回写)与 CLI syncService 共用 syncBaseline 的实现,差异只在入口参数。
+  const plan = planBaselineSync({
+    syncBaselineFlag: settings.syncBaseline,
+    store: options.baselineStore,
+    scopeKey: options.baselineScopeKey ?? "workspace",
+    projectId: settings.projectId,
+    spec,
+    endpoints,
+    incrementalOnly: options.incrementalOnly,
+  });
+  const baselineDiff = plan.diff;
+  const incremental = plan.incremental;
+  const uploadEndpoints = plan.uploadEndpoints;
+  const uploadSpec = plan.uploadSpec;
 
-  // 仅同步变更:新增/已变更进入导入包。components 始终整体随包上传,schema 变更不需要全量兜底;
-  // 唯一需要全量的情形是没有任何接口变脏、但模型变了(窄包为空,模型变化必须靠全量带上去)。
-  let uploadEndpoints = endpoints;
-  let uploadSpec = spec;
-  let incremental = false;
-  if (options.incrementalOnly && baselineDiff?.hasBaseline) {
-    incremental = true;
-    const dirty = new Set(
-      [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
-    );
-    const dirtyEndpoints = endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
-    if (dirtyEndpoints.length) {
-      uploadEndpoints = dirtyEndpoints;
-      uploadSpec = specForEndpoints(spec, uploadEndpoints);
-    } else if (!baselineDiff.schemasChanged) {
-      // 接口与模型都没变:裁剪为空,下面的零变化早退会跳过网络请求
-      uploadEndpoints = [];
-      uploadSpec = specForEndpoints(spec, uploadEndpoints);
-    }
-    // dirty 为空但 schemasChanged:导入包保持全量(模型变更必须随全量包传播)
-  }
-
-  if (incremental && !uploadEndpoints.length) {
+  if (plan.noChanges) {
     return {
       ok: true,
       message: "相对上次成功同步没有变化,未上传任何接口",
@@ -368,10 +353,7 @@ export async function syncToApifox(
   // 「仅同步变更」与删除传播互斥:增量导入包通常是子集,开删除会把未上传接口误删;
   // 即使 schema 兜底为全量,「仅同步变更」也是最小 footprint 语义,删除请走普通全量同步。
   const deleteUnmatchedResources = scopeGuard.enabled && !incremental;
-  const incrementalDeletionNotice =
-    scopeGuard.enabled && incremental
-      ? "「仅同步变更」不执行删除传播:deleteUnmatchedResources 已在本次忽略(删除请用普通全量同步)"
-      : undefined;
+  const incrementalDeletionNotice = scopeGuard.enabled && incremental ? INCREMENTAL_DELETION_NOTICE : undefined;
 
   const result = await vscode.window.withProgress(
     {
@@ -405,28 +387,13 @@ export async function syncToApifox(
     }
   );
 
-  // 有失败项时不回写基线:失败接口下次仍会出现在差异清单里,避免把半失败状态记成已同步
-  const importClean =
-    result.errors.length === 0 && !Object.keys(result.counters).some((k) => /Failed$/i.test(k) && result.counters[k] > 0);
-  if (baselineEnabled && options.baselineStore && importClean) {
-    try {
-      const next = updateBaseline(baselineFile, {
-        projectId: settings.projectId,
-        scopeKey,
-        spec,
-        endpoints,
-        merge: incremental,
-        // removedKeys 语义 = 本次导入确实清理掉的基线键;增量模式下删除被忽略,恒为空
-        clearedRemoved: deleteUnmatchedResources,
-        removedKeys: deleteUnmatchedResources && baselineDiff
-          ? baselineDiff.removed.map((entry) => operationKey(entry.method, entry.path))
-          : [],
-      });
-      options.baselineStore.save(next);
-    } catch {
-      // 基线写失败不阻断同步:下一次按无基线处理即可
-    }
-  }
+  // 有失败项时不回写基线(共享守卫):失败接口下次仍会出现在差异清单里,避免把半失败状态记成已同步
+  writeBackBaseline(plan, result, {
+    projectId: settings.projectId,
+    spec,
+    endpoints,
+    deletionEnabled: deleteUnmatchedResources,
+  });
 
   return {
     ok: true,

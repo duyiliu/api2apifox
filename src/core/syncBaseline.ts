@@ -269,6 +269,130 @@ export function specForEndpoints(spec: OpenApiSpec, endpoints: EndpointInfo[]): 
 }
 
 /**
+ * 增量编排的共享实现(Issue #9 / Q-17):baselineEnabled 判定 → 读基线 → diffBaseline →
+ * dirty 集合裁剪导入包。CLI syncService 与扩展 uploader 都必须走这一份,避免两份编排
+ * 手工保持同步(它们是分叉温床:任何一边漏改都会让「仅同步变更」语义悄悄分叉)。
+ * 裁剪规则:新增/已变更进入导入包;dirty 为空但 schemasChanged 时保持全量
+ * (窄包是空的,模型变更必须靠全量带上去);两者都没变则裁剪为空 → noChanges,
+ * 调用方据此零变化早退(不发任何网络请求)。
+ */
+export interface BaselineSyncPlan {
+  /** 基线是否生效(开关打开且调用方提供了 store) */
+  enabled: boolean;
+  scopeKey: string;
+  store?: BaselineStore;
+  /** 读出的基线文件(writeback 时要原样回传,保证其他项目/scope 分区不丢) */
+  file?: BaselineFile;
+  diff?: BaselineDiff;
+  /** 本次是否为「仅同步变更」模式(schema 兜底全量时也算增量语义) */
+  incremental: boolean;
+  uploadEndpoints: EndpointInfo[];
+  uploadSpec: OpenApiSpec;
+  /** 增量模式下相对基线零变化:调用方应跳过网络请求,不发任何导入 */
+  noChanges: boolean;
+}
+
+export function planBaselineSync(input: {
+  syncBaselineFlag: boolean | undefined;
+  store?: BaselineStore;
+  scopeKey: string;
+  projectId: number;
+  spec: OpenApiSpec;
+  endpoints: EndpointInfo[];
+  incrementalOnly?: boolean;
+}): BaselineSyncPlan {
+  const enabled = input.syncBaselineFlag !== false && input.store !== undefined;
+  const file = enabled && input.store ? loadBaselineFile(input.store) : undefined;
+  const previous = file?.projects[String(input.projectId)]?.[input.scopeKey];
+  const diff = enabled ? diffBaseline(previous, input.spec, input.endpoints) : undefined;
+
+  let uploadEndpoints = input.endpoints;
+  let uploadSpec = input.spec;
+  let incremental = false;
+  if (input.incrementalOnly && diff?.hasBaseline) {
+    incremental = true;
+    const dirty = new Set(
+      [...diff.added, ...diff.changed].map((entry) => operationKey(entry.method, entry.path))
+    );
+    const dirtyEndpoints = input.endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    if (dirtyEndpoints.length) {
+      uploadEndpoints = dirtyEndpoints;
+      uploadSpec = specForEndpoints(input.spec, uploadEndpoints);
+    } else if (!diff.schemasChanged) {
+      uploadEndpoints = [];
+      uploadSpec = specForEndpoints(input.spec, uploadEndpoints);
+    }
+    // dirty 为空但 schemasChanged:导入包保持全量(「仅同步变更」语义内传播模型变更的最小安全集)
+  }
+  return {
+    enabled,
+    scopeKey: input.scopeKey,
+    ...(input.store ? { store: input.store } : {}),
+    ...(file ? { file } : {}),
+    ...(diff ? { diff } : {}),
+    incremental,
+    uploadEndpoints,
+    uploadSpec,
+    noChanges: incremental && uploadEndpoints.length === 0,
+  };
+}
+
+/** 「仅同步变更」与删除传播互斥的提示语(两个入口共用同一句,避免文案分叉) */
+export const INCREMENTAL_DELETION_NOTICE =
+  "「仅同步变更」不执行删除传播:deleteUnmatchedResources 已在本次忽略(删除请用普通全量同步)";
+
+/**
+ * 导入结果是否干净:errors 为空且没有任何 *Failed 计数大于 0。
+ * 部分失败时不得回写基线——否则半失败状态会被记成已同步,
+ * 「仅同步变更」随后静默跳过那些从未上传到 Apifox 的接口(静默漂移)。
+ */
+export function importIsClean(imported: { errors: unknown[]; counters: Record<string, number> }): boolean {
+  return (
+    imported.errors.length === 0 &&
+    !Object.keys(imported.counters).some((key) => /Failed$/i.test(key) && imported.counters[key] > 0)
+  );
+}
+
+/**
+ * 成功导入后的基线回写(共享守卫):importClean 不满足或基线未启用时不动基线。
+ * merge / clearedRemoved / removedKeys 的语义与增量编排严格耦合,必须同一份实现:
+ * 增量(merge)模式下分不清「未上传的未变接口」与「源码已删除接口」,必须按本次 diff
+ * 显式点名真正被清出远端的键。基线写失败不阻断同步(下一次按无基线处理),返回是否已写。
+ */
+export function writeBackBaseline(
+  plan: BaselineSyncPlan,
+  imported: { errors: unknown[]; counters: Record<string, number> },
+  input: {
+    projectId: number;
+    spec: OpenApiSpec;
+    endpoints: EndpointInfo[];
+    deletionEnabled: boolean;
+  }
+): boolean {
+  if (!plan.enabled || !plan.store || !importIsClean(imported)) {
+    return false;
+  }
+  try {
+    const next = updateBaseline(plan.file, {
+      projectId: input.projectId,
+      scopeKey: plan.scopeKey,
+      spec: input.spec,
+      endpoints: input.endpoints,
+      merge: plan.incremental,
+      clearedRemoved: input.deletionEnabled,
+      removedKeys:
+        input.deletionEnabled && plan.diff
+          ? plan.diff.removed.map((entry) => operationKey(entry.method, entry.path))
+          : [],
+    });
+    plan.store.save(next);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 同步成功后更新基线:
  *  - 当前接口集合原样落盘;merge=true(增量同步)时保留未上传的未变接口记录;
  *  - 之前判为 removed 的条目默认继续保留(接口在 Apifox 里仍是过期状态,持续告警),
