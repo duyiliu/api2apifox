@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- 增量同步与本地基线差异预览（#9）：真实同步成功后按「Apifox 项目 + 同步范围」把每个接口的 operation 摘要（SHA-256）持久化到本地基线——CLI 写项目根 `.api2apifox-sync-baseline.json`（已加入 `.gitignore` 模板），扩展存 workspaceState，两者同构互不相通。`sync --dry-run` 附带四类差异清单（新增/已变更/未变化/源码已删除，JSON `result.baseline` 与文本输出同口径）；源码已删除的接口只按「Apifox 侧疑似过期」告警，远端清理仍只由 `deleteUnmatchedResources` 显式开启，两者独立共存。新增 `sync --incremental`（`--no-incremental` 互斥关闭）与扩展命令「仅同步变更」（命令面板/状态栏菜单/接口树标题栏）：只有相对基线新增/已变更的接口进入导入包（`components` 模型整体随包上传；零变化不发请求；无基线按全量；纯模型变更退回全量）。「仅同步变更」与删除传播互斥——增量导入包是子集，开删除会误删未上传接口，`deleteUnmatchedResources` 在增量同步中一律忽略并提示。基线按 projectId 与 scope 两级隔离：切换项目相当于重置、互不污染；全量同步与 `--file`/`--endpoint`/`--tag`/`--path-prefix` 筛选同步各有独立分区，小范围同步不冲刷整项目基线；只有导入完全成功（无失败项）才回写基线。扩展接口树按基线给接口行标记「🆕新增/✏️已变更/✔未变化」并挂差异概览行，结果面板新增「基线」列与「本地基线差异」小节（含疑似过期清单）。新配置键 `syncBaseline`（默认 true）可整体关闭基线，core config / CLI schema / 扩展设置 / 「导出 CLI 配置」四处同步
 - 跨运行解析缓存（#47）：CLI/Skill 的源码 CST 与依赖 jar 类信息缓存到磁盘，冷启动的 `scan`/`export`/`sync` 重复调用跳过未变文件的 java-parser 解析与已解析过的 .class 字节码解析。源码条目按内容哈希寻址（内容不变必然命中、修改必失效，绝无陈旧命中）；jar 条目按「jar 路径 + mtime + size」指纹寻址（同路径替换内容整包弃置重建）；解析失败的文件同样缓存失败记录，避免每轮重复失败解析。默认目录在 `os.tmpdir()/api2apifox-cache/` 下按项目根隔离；`--cache-dir`（配置键 `cacheDir`）可固定目录跨 CI 流水线复用（放项目内请加入 `.gitignore`），`--no-cache`（`cacheEnabled: false`）完全关闭。缓存文件损坏/格式版本不符时静默删除重建，绝不报错、绝不使用脏数据；缓存命中产物与全量解析逐字节一致（21 个样例文件的 spec/endpoints/warnings 全量比对测试固定）。实测 300 个源文件的项目：重复冷启动扫描从 ~1.1s 降到 ~0.67s；扩展端走进程内 `AnalyzeCache`，本缓存只接 CLI/Skill 冷启动链路
 
 ## 0.6.0 (2026-12-01)

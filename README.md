@@ -75,6 +75,21 @@ api2apifox doctor --project . --format json                  # 首次接入体�
 
 `sync` 真正写入后会在浏览器自动弹出同步结果报告页（汇总计数、错误警告、带逐接口同步结果的接口清单，同 VS Code 结果面板）；`--no-report` 可关闭。
 
+### 增量同步与本地基线（#9）
+
+默认开启（配置键 `syncBaseline`，扩展侧 `apifoxHelper.syncBaseline`）。每次**完全成功**的同步后，CLI 在项目根写入 `.api2apifox-sync-baseline.json`（仓库 `.gitignore` 已默认忽略），扩展把同构基线存在 workspaceState；按 `projectId + 同步范围` 两级隔离，换项目互不污染，小范围（`--file`/`--endpoint`/勾选等）同步不冲刷整项目基线。
+
+```bash
+api2apifox sync --project . --project-id 123456 --dry-run --format json
+# → result.baseline: { added / changed / unchanged / removed / schemasChanged }
+API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes --incremental --format json
+# → 只把新增/已变更接口放进导入包；未变化接口不上传，零变化时不发请求
+```
+
+- `--dry-run` 附带四类差异清单：`added`（新增）、`changed`（已变更）、`unchanged`（未变化）、`removed`（源码已删除 = Apifox 侧疑似过期，默认只告警不删除；远端清理仍只由 `deleteUnmatchedResources` 显式开启，与基线是两回事）。
+- `--incremental` 仅同步变更：相对该范围基线的新增/已变更接口才进入导入包；`components` 数据模型整体随包上传（模型变更不会被裁掉）；无基线按全量处理，接口没变但模型变了退回全量。与删除传播互斥（增量的导入包是子集，开删除会误删未上传接口）。
+- 扩展侧：接口树顶部出现基线差异行（🆕新增 / ✏️已变更 / ✔未变化 / ⚠远端疑似过期），接口行带同步状态徽标；命令「仅同步变更到 Apifox」（命令面板/状态栏菜单/接口树标题栏）走同一工作区基线，结果面板新增「基线」列与「本地基线差异」小节。
+
 ### 范围与筛选
 
 ```bash
@@ -217,6 +232,7 @@ Gradle 项目:解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnl
 | 命令 | 说明 |
 | --- | --- |
 | `同步整个项目到 Apifox` | 扫描全部源码并同步 |
+| `仅同步变更到 Apifox` | 相对上次成功同步只上传新增/已变更接口（本地基线，需开启 `apifoxHelper.syncBaseline`） |
 | `同步勾选的接口到 Apifox` | 只同步列表中勾选的接口 |
 | `同步当前文件到 Apifox` | 右键 Java 文件(资源管理器/编辑器)或命令面板 |
 | `同步光标处接口到 Apifox` | 光标停在接口方法内执行,或点方法上方 CodeLens「▲ 同步此接口」 |
@@ -248,6 +264,7 @@ Gradle 项目:解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnl
 | `apifoxHelper.dependencyJars` | `[]` | 显式依赖 jar 绝对路径(优先于仓库发现) |
 | `apifoxHelper.maxDependencyJars` | `120` | 依赖 jar 解析总数上限(直接 + 传递依赖);超出按依赖距离丢弃并提示,`0` 表示不做依赖解析 |
 | `apifoxHelper.retryCount` | `2` | Apifox 请求失败重试次数(429/502/503/504、导入接口 403 互斥、瞬时网络错误);`0` 关闭,超时上限仍只约束单次请求 |
+| `apifoxHelper.syncBaseline` | `true` | 是否维护本地同步基线;开启后接口树标记「新增/已变更/未变化/远端疑似过期」,支持「仅同步变更」命令 |
 | `apifoxHelper.rootFolderName` | 空 | 可选,所有接口目录放到该父目录下(自动创建);目录名可含 `/` 表示多级 |
 | `apifoxHelper.updateFolderOfChangedEndpoint` | `true` | 覆盖已存在接口时同步更新其目录(对应 Apifox 导入的「更新接口所在目录」);关闭后改 `@Tag`/`rootFolderName` 不会迁移已同步接口 |
 | `apifoxHelper.deleteUnmatchedResources` | `false` | 镜像同步:删除 Apifox 中「本次导入包里没有」的接口与数据模型(对应 import-openapi 的 `deleteUnmatchedResources`)。默认关闭只增改不删除;开启后仅在「整个工作区 + 默认扫描范围」时生效(用 `apifoxHelper.include`/`exclude` 收窄扫描时自动关闭),且同步前会列出将删除的条目并要求确认 |
