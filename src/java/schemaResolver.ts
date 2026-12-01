@@ -1,7 +1,7 @@
 import { annBool, annStr, ClassInfo, FieldInfo, findAnn, TypeIndex } from "./model";
 import { parseTypeText, simpleName, TypeRef, typeToKeyText } from "./typeText";
 import { AnnotationInfo } from "./annotation";
-import { HelperProperties } from "../config/helperProperties";
+import { entriesForFile, HelperProperties } from "../config/helperProperties";
 import { detectValueSyntax, evalCondition, evalRuleValue, RuleContext } from "./ruleEval";
 import { resolveScopedType, typeScopeOf } from "./typeIndex";
 import { RESPONSE_WRAPPER_NAMES, TRANSPARENT_RESPONSE_WRAPPERS } from "./responseWrapper";
@@ -207,6 +207,11 @@ export interface ResolveContext {
   options?: ResolveOptions;
   /** .apifox-helper.properties 的字段规则(可空) */
   fieldRules?: HelperProperties | undefined;
+  /**
+   * 当前解析位置的源文件(参数级规则按它判定模块作用域,#17)。
+   * 字段级规则用 ClassInfo.fsPath;依赖 jar 类型无路径,只应用项目根规则。
+   */
+  sourceFsPath?: string;
   /** 字段规则产生的告警(收集后随 warnings 输出) */
   fieldWarnings?: string[];
   /** 本轮构建已告警过的未识别类型名(按类型名去重,避免同一类型刷出多条) */
@@ -1105,7 +1110,8 @@ function fieldRuleEngine(field: FieldInfo, classInfo: ClassInfo, ctx: ResolveCon
   if (!rules) {
     return result;
   }
-  const entries = rules.entries;
+  // 按模块目录隔离(#17):字段规则只应用对声明类所在源文件生效的条目
+  const entries = entriesForFile(rules, classInfo.fsPath);
   const rctx = fieldRuleContext(field, classInfo, ctx);
   const warn = (msg: string) => {
     ctx.fieldWarnings?.push(msg);
@@ -1275,7 +1281,8 @@ export function paramRuleEngine(p: ParamRuleSubject, subject: string, ctx: Resol
   if (!rules) {
     return result;
   }
-  const entries = rules.entries;
+  // 参数级规则跟随接口声明所在文件的模块作用域(#17);subject 前缀用于告警归属
+  const entries = entriesForFile(rules, ctx.sourceFsPath);
   const t = parseTypeText(p.typeText);
   const info = resolveScopedType(ctx.index, t.name, ctx.scope);
   const rctx: RuleContext = {

@@ -348,6 +348,7 @@ function classInfoOf(
   decl: CstNode,
   source: string,
   enclosing: string[] = [],
+  fsPath?: string,
   ...javadocCarriers: (CstNode | undefined)[]
 ): ClassInfo | undefined {
   const normal = childNode(decl, "normalClassDeclaration");
@@ -365,6 +366,7 @@ function classInfoOf(
   const base = {
     simpleName,
     qualifiedName: qualify(source, simpleName, enclosing),
+    ...(fsPath ? { fsPath } : {}),
     ...(enclosing.length ? { enclosing: [...enclosing] } : {}),
     annotations: collectAnnotations(annotationsOf(decl, inner), source),
     javadoc: javadocOf(...javadocCarriers, decl, inner),
@@ -458,7 +460,7 @@ function indexTypeDecl(
   enclosing: string[],
   out: { types: Map<string, ClassInfo>; nested: Map<string, ClassInfo>; names: string[] }
 ): void {
-  const info = classInfoOf(decl, pf.source, enclosing, carrier);
+  const info = classInfoOf(decl, pf.source, enclosing, pf.fsPath, carrier);
   if (!info) {
     return;
   }

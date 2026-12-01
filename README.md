@@ -274,6 +274,8 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 条件后缀:`key[#tag]=...`、`key[@全限定注解]=...`、`key[!@注解]=...`(取反)。
 
+**作用域按模块目录隔离**(#17):规则文件所在目录即作用域——只有该目录下的源码才应用其规则,项目根规则对所有源码生效;同一规则在模块与根都声明时模块规则优先(覆盖根规则)。`properties.additional` 链式引入的规则继承主文件目录(不按 additional 自身路径)。源码之外的类型(依赖 jar)只应用项目根规则,避免模块规则串用。单模块项目行为不变。
+
 **与 IDEA 版的差异/边界**:
 
 - 不嵌入 Groovy/JS 运行时。`groovy:`/`js:` 值仅支持「纯字符串拼接 + `it.ann("注解","属性")`」的安全形态(典型如 `field.doc[@ext.plus.common.core.annotation.DataDic]=groovy: "（框架字典：" + it.ann("ext.plus.common.core.annotation.DataDic", "value") + "）"` 可直接使用);其余脚本不执行,并以告警提示跳过(不会静默)
