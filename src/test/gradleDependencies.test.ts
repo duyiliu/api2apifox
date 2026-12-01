@@ -129,3 +129,134 @@ test("#41:defaultGradleCacheRoot 尊重 GRADLE_USER_HOME", () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+/* ------------------------------------------------------------------ *
+ * Q-11:纯 Gradle 项目且机器上没有 Maven 仓库(~/.m2)时,
+ * Gradle 通道不能因为 repos.length === 0 被整体跳过。
+ * 用临时 HOME 隔离本地 Maven 仓库,配置文件只给 build.gradle + 假 Gradle 缓存。
+ * ------------------------------------------------------------------ */
+
+/** 构造最小 class:含一个 String 字段 */
+function buildClassWithField(qualifiedName: string, fieldName: string): Buffer {
+  const entries: { tag: number; bytes: number[] }[] = [];
+  const utf8 = (s: string) => {
+    const b = Buffer.from(s, "utf8");
+    entries.push({ tag: 1, bytes: [(b.length >> 8) & 0xff, b.length & 0xff, ...b] });
+    return entries.length;
+  };
+  const cls = (idx: number) => {
+    entries.push({ tag: 7, bytes: [(idx >> 8) & 0xff, idx & 0xff] });
+    return entries.length;
+  };
+  const iThis = utf8(qualifiedName.replace(/\./g, "/"));
+  const iThisClass = cls(iThis);
+  const iObj = utf8("java/lang/Object");
+  const iObjClass = cls(iObj);
+  const iField = utf8(fieldName);
+  const iFieldDesc = utf8("Ljava/lang/String;");
+  const be2 = (v: number) => [(v >> 8) & 0xff, v & 0xff];
+  const be4 = (v: number) => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
+  const out: number[] = [];
+  out.push(...be4(0xcafebabe), ...be2(0), ...be2(52));
+  out.push(...be2(entries.length + 1));
+  for (const e of entries) out.push(e.tag, ...e.bytes);
+  out.push(...be2(0x0021), ...be2(iThisClass), ...be2(iObjClass), ...be2(0));
+  out.push(...be2(1), ...be2(0x0002), ...be2(iField), ...be2(iFieldDesc), ...be2(0));
+  out.push(...be2(0), ...be2(0));
+  return Buffer.from(out);
+}
+
+/** 手拼 STORED zip(独立维护,与 jar 测试同构) */
+function buildStoredZip(files: { name: string; data: Buffer }[]): Buffer {
+  const u2 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+  const u4 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff];
+  const parts: Buffer[] = [];
+  const central: number[] = [];
+  let offset = 0;
+  for (const f of files) {
+    const nameBuf = Buffer.from(f.name, "utf8");
+    const lfh = Buffer.from([
+      ...u4(0x04034b50), ...u2(20), ...u2(0), ...u2(0), ...u2(0), ...u2(0), ...u4(0),
+      ...u4(f.data.length), ...u4(f.data.length), ...u2(nameBuf.length), ...u2(0), ...nameBuf,
+    ]);
+    parts.push(lfh, f.data);
+    central.push(
+      ...u4(0x02014b50), ...u2(20), ...u2(20), ...u2(0), ...u2(0), ...u2(0), ...u2(0), ...u4(0),
+      ...u4(f.data.length), ...u4(f.data.length), ...u2(nameBuf.length), ...u2(0), ...u2(0), ...u2(0), ...u2(0),
+      ...u4(0), ...u4(offset), ...nameBuf
+    );
+    offset += lfh.length + f.data.length;
+  }
+  const cdBuf = Buffer.from(central);
+  const eocd = Buffer.from([
+    ...u4(0x06054b50), ...u2(0), ...u2(0), ...u2(files.length), ...u2(files.length),
+    ...u4(cdBuf.length), ...u4(offset), ...u2(0),
+  ]);
+  return Buffer.concat([...parts, cdBuf, eocd]);
+}
+
+test("#41/Q-11:没有 Maven 仓库时,Gradle 缓存依赖仍能解析出类型", async () => {
+  const { resolveConfig } = await import("../core/config");
+  const { analyzeProject } = await import("../core/projectAnalyzer");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "api2apifox-gradle-only-"));
+  const fakeHome = path.join(root, "home");
+  const gradleHome = path.join(root, "gradle-home");
+  const previousHome = process.env.HOME;
+  const previousGradleHome = process.env.GRADLE_USER_HOME;
+  try {
+    fs.mkdirSync(fakeHome, { recursive: true });
+    // Controller 引用只存在于 Gradle 缓存 jar 里的 DTO
+    const src = path.join(root, "src/main/java/com/a");
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(
+      path.join(src, "AController.java"),
+      `package com.a;
+import org.springframework.web.bind.annotation.*;
+import com.g.LibDto;
+@RestController
+public class AController {
+  @GetMapping("/lib") public LibDto get() { return null; }
+}
+`
+    );
+    fs.writeFileSync(
+      path.join(root, "build.gradle"),
+      `dependencies {\n  implementation "com.example:gradle-lib:1.0.0"\n}\n`
+    );
+    const cacheDir = path.join(gradleHome, "caches/modules-2/files-2.1/com/example/gradle-lib/1.0.0/hash");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheDir, "gradle-lib-1.0.0.jar"),
+      buildStoredZip([{ name: "com/g/LibDto.class", data: buildClassWithField("com.g.LibDto", "libField") }])
+    );
+
+    // 临时 HOME:让 discoverMavenRepos 找不到 ~/.m2 与 IDE 仓库
+    process.env.HOME = fakeHome;
+    process.env.GRADLE_USER_HOME = gradleHome;
+
+    const config = resolveConfig(root, {
+      include: ["**/src/main/java/**/*.java"],
+      exclude: ["**/build/**", "**/.*/**"],
+      dependencyRepos: [],
+    }).config;
+    const result = await analyzeProject({ config });
+    const schema = result.spec.components?.schemas?.LibDto;
+    assert.ok(
+      schema,
+      `没有 Maven 仓库时也必须走 Gradle 通道:${JSON.stringify(Object.keys(result.spec.components?.schemas ?? {}))}`
+    );
+    assert.ok(schema.properties?.libField, "应带出 Gradle 缓存 jar 里的字段 libField");
+  } finally {
+    if (previousHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousHome;
+    }
+    if (previousGradleHome === undefined) {
+      delete process.env.GRADLE_USER_HOME;
+    } else {
+      process.env.GRADLE_USER_HOME = previousGradleHome;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

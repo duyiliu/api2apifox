@@ -31,6 +31,7 @@
 
 ### Fixed
 - `watch` 的 include/exclude 判定改用与扫描链路相同的 micromatch（fast-glob 内部引擎，Q-10）：花括号（`{src,test}`）、extglob（`@(main|test)`）、字符类与反斜杠路径写法现在与 `scan` 语义一致；此前手写正则只支持 `*`/`**`/`?`，这些写法会静默漏掉本应监听的变更
+- 纯 Gradle 项目不再因缺少 Maven 仓库而跳过依赖解析（Q-11）：Gradle 坐标收集与缓存 jar 定位从 `repos.length` 门禁中移出，机器上没有 `~/.m2` / IDE 本地仓库时也能从 `~/.gradle` 缓存解析依赖类型
 - 扩展端接上 `workspaceModules` 与 Gradle 依赖解析（#42 / #41，Q-8 / Q-9）：扩展自己的 `buildJarClassIndex` 现在把工作区兄弟模块已构建的 `target/classes` 作为目录型类站点、并把 `build.gradle(.kts)` 坐标按 `~/.gradle` 缓存定位到的 jar 交给 `JarClassIndex`，与 CLI 走同一套解析实现。此前两条链路只接在 CLI，VS Code 里 `apifoxHelper.workspaceModules` 是空转设置、Gradle 项目也解析不到依赖类型。`apifoxHelper.workspaceModules` 同时纳入设置监听（改动触发接口树刷新），索引指纹包含目录型类站点与开关状态，切换后不复用旧索引
 - `.gitattributes` 只将 `runtime/*.cjs` 标记为二进制，`release.json` 恢复文本以便 diff 可读
 - 条目数超 65535 的 fat jar 不再静默截断依赖类型索引（#52）：central directory 改为解析到目录区耗尽为止，不再受 EOCD 的 16 位条目数限制；同时识别 zip64 EOCD locator/record（`PK\x06\x07`/`PK\x06\x06`）读取真实条目数与 8 位 cd 尺寸/偏移。条目数与声明不一致、或 central directory 中途签名不符/记录被截断时，`warnings` 给出可定位的告警（含 jar 路径、实际/声明条数、中断原因与「zip64 或文件损坏?」提示）；条目数小于 65535 的既有 jar 索引结果与告警均不变
