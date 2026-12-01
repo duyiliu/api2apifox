@@ -26,7 +26,7 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 |---|---|---|
 | `scan` | 输出接口摘要列表（接口数、接口、目录、源文件） | 否 |
 | `export` | 生成 OpenAPI 3.0 JSON 文件（或写到 stdout） | 否 |
-| `sync` | 同步到 Apifox；`--dry-run` 只预检 | dry-run 否 |
+| `sync` | 同步到 Apifox；`--dry-run` 只预检（附本地基线差异清单）；`--incremental` 仅同步变更 | dry-run 否 |
 | `config` | 输出每个配置字段的最终值与来源 | 否 |
 
 ## 标准工作流

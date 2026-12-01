@@ -13,6 +13,15 @@ import { getToken, setToken } from "../config/secret";
 import { saveProjectId, ApifoxSettings } from "../config/settings";
 import { AnalyzeOutput } from "../pipeline";
 import { resolveDeletionScope } from "../core/deletionScope";
+import {
+  BaselineDiff,
+  BaselineStore,
+  diffBaseline,
+  loadBaselineFile,
+  operationKey,
+  specForEndpoints,
+  updateBaseline,
+} from "../core/syncBaseline";
 
 export const TOKEN_HELP_URL = "https://apifox.com/help/settings/personal-access-token";
 
@@ -257,6 +266,30 @@ export interface SyncOutcome {
   retries: RetryEvent[];
   /** 本次导入是否会删除未匹配资源(仅整个工作区全量同步才可能为 true) */
   deleteUnmatchedResources?: boolean;
+  /** 相对本地基线的四类差异(启用基线时出现,Issue #9) */
+  baseline?: BaselineDiff;
+  /** 本次是否为「仅同步变更」模式(schema 兜底全量时也算增量语义) */
+  incremental?: boolean;
+  /** 本次导入实际包含的接口数(增量模式下可能小于 analyzed.endpoints) */
+  uploadedCount?: number;
+}
+
+/** syncToApifox 的增量/基线选项(Issue #9),与原 workspaceScope/quiet 合并传递 */
+export interface SyncToApifoxOptions {
+  /**
+   * 本次同步是否覆盖整个工作区。删除传播按「项目里没有匹配」判定,
+   * 用子集(单文件/单接口/勾选)同步时打开它会把没选中的接口一起删掉,
+   * 因此非全量范围一律不删除。
+   */
+  workspaceScope?: boolean;
+  /** 后台自动同步:进度只进状态栏,不弹通知 */
+  quiet?: boolean;
+  /** 基线存储(扩展侧 workspaceState);settings.syncBaseline=false 或未传时不维护基线 */
+  baselineStore?: BaselineStore;
+  /** 基线分区键(调用方按同步范围自定);缺省 "workspace" */
+  baselineScopeKey?: string;
+  /** 仅同步变更:相对该 scope 基线的新增/已变更接口才进入导入包;无基线时按全量 */
+  incrementalOnly?: boolean;
 }
 
 /**
@@ -272,17 +305,56 @@ export async function syncToApifox(
   client: ApifoxClient,
   settings: ApifoxSettings,
   analyzed: AnalyzeOutput,
-  /**
-   * 本次同步是否覆盖整个工作区。删除传播按「项目里没有匹配」判定,
-   * 用子集(单文件/单接口/勾选)同步时打开它会把没选中的接口一起删掉,
-   * 因此非全量范围一律不删除。
-   */
-  options: { workspaceScope?: boolean; quiet?: boolean } = {}
+  options: SyncToApifoxOptions = {}
 ): Promise<SyncOutcome> {
   const { spec, endpoints, warnings } = analyzed;
   if (!endpoints.length) {
     return { ok: true, message: "未发现任何 REST 接口,未同步任何内容", counters: {}, errors: [], endpoints: [], retries: [] };
   }
+
+  // 本地基线差异(Issue #9):纯本地比对,先于一切网络操作
+  const scopeKey = options.baselineScopeKey ?? "workspace";
+  const baselineEnabled = settings.syncBaseline !== false && options.baselineStore !== undefined;
+  const baselineFile = baselineEnabled && options.baselineStore ? loadBaselineFile(options.baselineStore) : undefined;
+  const previous = baselineFile?.projects[String(settings.projectId)]?.[scopeKey];
+  const baselineDiff = baselineEnabled ? diffBaseline(previous, spec, endpoints) : undefined;
+
+  // 仅同步变更:新增/已变更进入导入包。components 始终整体随包上传,schema 变更不需要全量兜底;
+  // 唯一需要全量的情形是没有任何接口变脏、但模型变了(窄包为空,模型变化必须靠全量带上去)。
+  let uploadEndpoints = endpoints;
+  let uploadSpec = spec;
+  let incremental = false;
+  if (options.incrementalOnly && baselineDiff?.hasBaseline) {
+    incremental = true;
+    const dirty = new Set(
+      [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
+    );
+    const dirtyEndpoints = endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    if (dirtyEndpoints.length) {
+      uploadEndpoints = dirtyEndpoints;
+      uploadSpec = specForEndpoints(spec, uploadEndpoints);
+    } else if (!baselineDiff.schemasChanged) {
+      // 接口与模型都没变:裁剪为空,下面的零变化早退会跳过网络请求
+      uploadEndpoints = [];
+      uploadSpec = specForEndpoints(spec, uploadEndpoints);
+    }
+    // dirty 为空但 schemasChanged:导入包保持全量(模型变更必须随全量包传播)
+  }
+
+  if (incremental && !uploadEndpoints.length) {
+    return {
+      ok: true,
+      message: "相对上次成功同步没有变化,未上传任何接口",
+      counters: {},
+      errors: [],
+      endpoints: [],
+      retries: [],
+      baseline: baselineDiff,
+      incremental: true,
+      uploadedCount: 0,
+    };
+  }
+
   // 与 CLI 共用同一个守卫:扫描范围被 apifoxHelper.include/exclude 收窄时,
   // 虽然仍是「整个工作区」命令,实际只覆盖了部分源码,删除会连范围外的接口一起清掉。
   const scopeGuard = resolveDeletionScope({
@@ -291,7 +363,13 @@ export async function syncToApifox(
     include: settings.include,
     exclude: settings.exclude,
   });
-  const deleteUnmatchedResources = scopeGuard.enabled;
+  // 「仅同步变更」与删除传播互斥:增量导入包通常是子集,开删除会把未上传接口误删;
+  // 即使 schema 兜底为全量,「仅同步变更」也是最小 footprint 语义,删除请走普通全量同步。
+  const deleteUnmatchedResources = scopeGuard.enabled && !incremental;
+  const incrementalDeletionNotice =
+    scopeGuard.enabled && incremental
+      ? "「仅同步变更」不执行删除传播:deleteUnmatchedResources 已在本次忽略(删除请用普通全量同步)"
+      : undefined;
 
   const result = await vscode.window.withProgress(
     {
@@ -310,9 +388,11 @@ export async function syncToApifox(
         );
       }
 
-      progress.report({ message: "导入全部接口..." });
+      progress.report({
+        message: incremental ? `导入变更接口(${uploadEndpoints.length}/${endpoints.length})...` : "导入全部接口...",
+      });
       // x-apifox-folder 已在 spec 各 operation 中,Apifox 会自动建目录;此处只做一次全量导入
-      return client.importOpenapi(settings.projectId, JSON.stringify(spec), {
+      return client.importOpenapi(settings.projectId, JSON.stringify(uploadSpec), {
         targetEndpointFolderId: undefined,
         targetSchemaFolderId: schemaFolderId,
         endpointOverwriteBehavior: settings.endpointConflictBehavior as never,
@@ -323,14 +403,43 @@ export async function syncToApifox(
     }
   );
 
+  // 有失败项时不回写基线:失败接口下次仍会出现在差异清单里,避免把半失败状态记成已同步
+  const importClean =
+    result.errors.length === 0 && !Object.keys(result.counters).some((k) => /Failed$/i.test(k) && result.counters[k] > 0);
+  if (baselineEnabled && options.baselineStore && importClean) {
+    try {
+      const next = updateBaseline(baselineFile, {
+        projectId: settings.projectId,
+        scopeKey,
+        spec,
+        endpoints,
+        merge: incremental,
+        // removedKeys 语义 = 本次导入确实清理掉的基线键;增量模式下删除被忽略,恒为空
+        clearedRemoved: deleteUnmatchedResources,
+        removedKeys: deleteUnmatchedResources && baselineDiff
+          ? baselineDiff.removed.map((entry) => operationKey(entry.method, entry.path))
+          : [],
+      });
+      options.baselineStore.save(next);
+    } catch {
+      // 基线写失败不阻断同步:下一次按无基线处理即可
+    }
+  }
+
   return {
     ok: true,
-    message: formatResult(result, warnings, retryMessages(client.retryEvents)),
+    message: [
+      formatResult(result, warnings, retryMessages(client.retryEvents)),
+      ...(incrementalDeletionNotice ? [`⚠ ${incrementalDeletionNotice}`] : []),
+    ].join("\n"),
     counters: result.counters,
     errors: result.errors,
     endpoints: result.endpoints ?? [],
     retries: client.retryEvents,
     ...(deleteUnmatchedResources ? { deleteUnmatchedResources } : {}),
+    ...(baselineDiff ? { baseline: baselineDiff } : {}),
+    ...(incremental ? { incremental } : {}),
+    uploadedCount: uploadEndpoints.length,
   };
 }
 

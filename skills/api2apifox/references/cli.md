@@ -90,7 +90,9 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 |---|---|
 | `--project-id <id>` | 目标 Apifox 项目 ID（也可用 `API2APIFOX_PROJECT_ID`） |
 | `--token <token>` | 一次性令牌；优先用环境变量 `API2APIFOX_TOKEN`，避免进 shell 历史 |
-| `--dry-run` | 只预检，不联网写入 |
+| `--dry-run` | 只预检，不联网写入；启用本地基线（默认）时附带新增/已变更/未变化/源码已删除差异清单（`result.baseline`） |
+| `--incremental` | 仅同步变更：相对本地基线的新增/已变更接口才进入导入包；无基线按全量，零变化不发请求，与删除传播互斥 |
+| `--no-incremental` | 关闭「仅同步变更」（与 `--incremental` 互斥） |
 | `-y, --yes` | 非交互环境必须显式确认 |
 | `--no-report` | 不生成/打开同步结果报告页 |
 | `--endpoint-conflict <策略>` | 接口冲突策略：`OVERWRITE_EXISTING` / `AUTO_MERGE` / `KEEP_EXISTING` / `CREATE_NEW` |
@@ -233,6 +235,7 @@ api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**
 - 单接口 / 单文件同步只包含对应范围的接口与类型引用，不触碰同项目其他接口。
 - 全量同步按 `endpointConflictBehavior` / `schemaConflictBehavior` 处理同名资源，默认覆盖。
 - `deleteUnmatchedResources` 默认 `false`：代码里删掉的接口/模型不会从 Apifox 删除。
+- 本地同步基线（`syncBaseline` 配置，默认开）：真实同步成功后按「projectId + 同步范围」把接口摘要写入项目根 `.api2apifox-sync-baseline.json`（建议加入 `.gitignore`）。`--dry-run` 的 `result.baseline` 给出四类差异——`added`/`changed`/`unchanged`/`removed`（源码已删除 = Apifox 侧疑似过期，只告警不删除）；`--incremental` 据此裁剪导入包（`components` 模型整体随包上传，不会被裁掉；接口都没变但模型变了退回全量）。只有导入完全成功才回写基线；切换 Apifox 项目互不污染，筛选同步（`--file`/`--endpoint`/`--tag`/`--path-prefix`）与全量各有独立分区。
 - 镜像同步（破坏性）：`--delete-unmatched-resources`（配置键 `deleteUnmatchedResources`）让 Apifox 删除「项目里有、本次导入包里没有」的接口与数据模型。同步前先 `export-openapi` 只读导出远端快照，把将删除的清单打到 stderr 并要求确认；远端拉取失败即中止，不会继续导入。`--keep-unmatched-resources` 可覆盖配置文件里的开关。仅在「整个工作区 + 默认扫描范围」时生效——`--file` / `--endpoint` 局部同步，以及用 `--include` / `--exclude` 收窄扫描范围的同步都会自动关闭删除（结果 `warnings` 与 stderr 里会说明），避免删掉没覆盖到的接口与模型。
 - 非交互环境必须显式 `--yes`；没有 `--yes` 会快速失败（`CONFIRMATION_REQUIRED`），不会挂起等待输入。
 - Token 只走环境变量或一次性参数，不写入配置文件、不写入日志。

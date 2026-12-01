@@ -1,4 +1,6 @@
 import { buildEndpointLinks, EndpointLinks, ImportEndpointResult, projectWebUrl } from "../apifox/client";
+import type { BaselineDiff } from "../core/syncBaseline";
+import { operationKey } from "../core/syncBaseline";
 import { EndpointInfo } from "../java/model";
 import { conflictBehaviorLabel } from "./syncPreflight";
 
@@ -43,6 +45,8 @@ export interface SyncEndpointRow {
   apifoxEndpointId?: number;
   /** Apifox 回传的 Mock 地址；未回传时不出现（不猜测拼装） */
   mockUrl?: string;
+  /** 相对本地基线的状态(Issue #9,启用基线时出现);removed 行只出现在疑似过期清单,不在本表 */
+  baselineStatus?: "added" | "changed" | "unchanged";
   /** 本次同步的接口级结果；无法归因时不出现（见 SyncReport.endpointStatuses 归因说明） */
   status?: "created" | "updated" | "failed";
   /** 失败原因文案；Apifox 不指明失败接口时退化为导入错误列表 */
@@ -55,6 +59,18 @@ export interface SyncEndpointLinkSummary {
   reason?: string;
   /** 逐接口同步结果的归因口径（apifox/partial/inferred/none） */
   statuses?: EndpointLinks["statuses"];
+}
+
+/** 基线差异 → 结果面板展示模型(随 SyncReport 进 webview) */
+export interface SyncBaselineSummary {
+  /** false = 该 scope 首次同步,全部按新增 */
+  hasBaseline: boolean;
+  added: { method: string; path: string; name: string }[];
+  changed: { method: string; path: string; name: string }[];
+  unchanged: { method: string; path: string; name: string }[];
+  /** 源码已删除、Apifox 侧疑似过期(只展示告警,不清理远端;清理由 deleteUnmatchedResources 显式开启) */
+  removed: { method: string; path: string; name: string }[];
+  schemasChanged: boolean;
 }
 
 /** 一次同步的结果快照，用于结果面板/通知展示 */
@@ -74,6 +90,8 @@ export interface SyncReport {
   summary: SyncSummaryRow[];
   endpointLinks: SyncEndpointLinkSummary;
   endpoints: SyncEndpointRow[];
+  /** 本地基线差异摘要(启用基线时出现);疑过期接口清单见 removed */
+  baseline?: SyncBaselineSummary;
   errors: string[];
   warnings: string[];
 }
@@ -98,6 +116,8 @@ export interface BuildSyncReportInput {
   schemaConflictBehavior: string;
   /** 目录命名（与同步时写入 x-apifox-folder 的规则一致） */
   folderOf: (ep: EndpointInfo) => string;
+  /** 本地基线差异(由同步侧算好,这里只透传 + 给接口行标状态) */
+  baseline?: BaselineDiff;
   /** 工作区根目录：把源文件路径显示为相对路径 */
   workspaceRoot?: string;
   finishedAt?: Date;
@@ -170,10 +190,12 @@ export function buildSyncReport(input: BuildSyncReportInput): SyncReport {
     });
   const endpoints: SyncEndpointRow[] = input.endpoints.map((ep, index) => {
     const link = endpointLinks.links[index];
+    const baselineStatus = baselineStatusOf(ep, input.baseline);
     return {
       name: ep.summary?.trim() || ep.operationId,
       method: ep.method,
       path: ep.path,
+      ...(baselineStatus ? { baselineStatus } : {}),
       folder: input.folderOf(ep),
       controller: ep.controller,
       file: relativePath(ep.fsPath, root),
@@ -204,7 +226,36 @@ export function buildSyncReport(input: BuildSyncReportInput): SyncReport {
       ...(endpointLinks.statuses ? { statuses: endpointLinks.statuses } : {}),
     },
     endpoints,
+    ...(input.baseline
+      ? {
+          baseline: {
+            hasBaseline: input.baseline.hasBaseline,
+            added: input.baseline.added,
+            changed: input.baseline.changed,
+            unchanged: input.baseline.unchanged,
+            removed: input.baseline.removed,
+            schemasChanged: input.baseline.schemasChanged,
+          } as SyncBaselineSummary,
+        }
+      : {}),
     errors: input.errors.map((e) => e.message || e.code || "未知错误"),
     warnings: [...input.warnings],
   };
+}
+
+/** 单接口的基线状态;diff 缺省或无基线(undefined)则不标注 */
+function baselineStatusOf(ep: EndpointInfo, diff: BaselineDiff | undefined): SyncEndpointRow["baselineStatus"] {
+  if (!diff?.hasBaseline) {
+    return undefined;
+  }
+  const key = operationKey(ep.method, ep.path);
+  const hit = (items: { method: string; path: string }[]) =>
+    items.some((item) => operationKey(item.method, item.path) === key);
+  if (hit(diff.added)) {
+    return "added";
+  }
+  if (hit(diff.changed)) {
+    return "changed";
+  }
+  return "unchanged";
 }

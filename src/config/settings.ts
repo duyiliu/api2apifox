@@ -57,6 +57,12 @@ export interface ApifoxSettings {
   workspaceModules?: boolean;
   /** Apifox 请求失败后的重试次数(默认 2;0 表示完全关闭) */
   retryCount: number;
+  /**
+   * 是否维护本地同步基线(默认 true,Issue #9):记录上次成功同步的接口摘要,
+   * 接口树标记「新增/已变更/未变化」,并支持「仅同步变更」命令。
+   * 基线按 Apifox 项目与同步范围隔离,换项目互不污染;false 退回无基线旧行为。
+   */
+  syncBaseline: boolean;
   /** 是否在 Java Controller 方法上方显示 CodeLens「同步此接口」(默认 true) */
   enableCodeLens: boolean;
   /** 「复制为 cURL」生成命令时使用的基础 URL(缺省 http://localhost:8080) */
@@ -95,6 +101,7 @@ export function getSettings(): ApifoxSettings {
     maxDependencyJars: cfg.get<number>("maxDependencyJars", 120),
     workspaceModules: cfg.get<boolean>("workspaceModules", true),
     retryCount: cfg.get<number>("retryCount", 2),
+    syncBaseline: cfg.get<boolean>("syncBaseline", true),
     enableCodeLens: cfg.get<boolean>("enableCodeLens", true),
     baseUrl: cfg.get<string>("baseUrl", "http://localhost:8080"),
     openapiInfoVersion: cfg.get<string>("openapiInfoVersion", ""),

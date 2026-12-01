@@ -40,6 +40,7 @@ function settings(overrides: Partial<ApifoxSettings> = {}): ApifoxSettings {
     dependencyJars: [],
     maxDependencyJars: 120,
     retryCount: 2,
+    syncBaseline: true,
     enableCodeLens: true,
     baseUrl: "http://localhost:8080",
     openapiInfoVersion: "",
@@ -63,6 +64,7 @@ test("buildCliConfig: 映射 CLI 已知字段,不导出 token 与扩展特有键
       dependencyJars: ["D:/lib/a.jar"],
       maxDependencyJars: 60,
       retryCount: 0,
+      syncBaseline: true,
     }),
     "My Project"
   );

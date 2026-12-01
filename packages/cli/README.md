@@ -70,6 +70,23 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
 - **只在「整个工作区 + 默认扫描范围」时生效**：`--file` / `--endpoint` 等局部同步，以及用 `--include` / `--exclude` 收窄了扫描范围的同步，都会自动关闭删除（`warnings` 与 stderr 里会说明），否则会删掉这次没覆盖到的接口与模型。
 - `--dry-run` 仍然完全不联网：不预览、不导入。
 
+### 本地同步基线与增量同步（#9）
+
+同步成功后会按「Apifox 项目 + 同步范围」把每个接口的摘要记录到项目根 `.api2apifox-sync-baseline.json`（按机器/项目生成，建议加进 `.gitignore`；本仓库已默认忽略）。由此得到两个能力：
+
+- `sync --dry-run` 附带**与本地基线的差异清单**（JSON 信封 `result.baseline`，文本模式直接列出）：`added` 新增 / `changed` 已变更 / `unchanged` 未变化 / `removed` 源码已删除（在 Apifox 侧疑似过期，默认只告警不删除；远端清理仍只由 `deleteUnmatchedResources` 显式开启）。
+- `sync --incremental` **仅同步变更**：只有相对基线新增/已变更的接口进入导入包（`components` 数据模型始终整体随包上传，模型变更不会被裁剪掉）。相对基线零变化时不发任何请求；没有基线（首次同步）自动按全量处理；接口都没变但模型变了时退回全量，保证模型变更能传上去。
+
+```bash
+api2apifox sync --project . --project-id 123456 --dry-run              # 看差异清单
+API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes --incremental
+```
+
+- 基线按 projectId 与同步范围两级隔离：切换 Apifox 项目互不污染（换项目相当于重置）；全量同步与 `--file`/`--endpoint`/`--tag`/`path-prefix` 等筛选同步各有独立分区，小范围同步不会冲刷整项目基线。接口改名（method+path 变化）表现为旧键 removed + 新键 added。
+- 只有导入完全成功（无失败项）才回写基线；半失败的同步不会把失败接口记成已同步。
+- `--incremental` 与删除传播互斥：增量的导入包是接口子集，开删除会把未上传接口误删，因此 `deleteUnmatchedResources` 在增量同步中一律忽略并提示（需要删除请跑一次普通全量同步）。`--no-incremental` 可显式关闭（与 `--incremental` 互斥）。
+- 配置键 `syncBaseline`（默认 `true`）可整体关闭基线：关闭后不写基线文件、dry-run 不带差异清单。
+
 ## 监听模式（watch）
 
 改完 Controller 不想手动重跑时，用 `watch` 监听源码变更并自动重新 export / sync：
@@ -86,7 +103,7 @@ API2APIFOX_TOKEN=APS_xxx api2apifox watch --project . --command sync \
 - 递归监听项目内 `*.java`，扫描口径与 `export`/`sync` 的 `include`/`exclude` 一致；`target`/`build`/隐藏目录不触发。
 - 防抖默认 800ms（`--watch-debounce`），一个窗口内的多次保存合并成一轮；运行中再次变更排到下一轮，不并发。
 - 单轮解析/同步报错只打印诊断并继续监听，改好文件后自动恢复；`Ctrl+C` 优雅退出并打印成功/失败轮次与变更文件数。
-- 每轮都是**全量分析**（增量解析留给 #9/#47），变更文件数只用于状态展示。
+- 每轮都是**全量分析**（增量解析见 #47 的跨运行缓存），变更文件数只用于状态展示。
 - `--command sync` 每轮自动写 Apifox，必须显式 `-y/--yes`；`--dry-run` 可先预检。watch **不做删除同步**：即使配置了 `deleteUnmatchedResources` 也会被忽略并提示，需要删除请单独跑一次 `sync`。
 - `--watch-max-runs <n>` 在 N 轮后正常退出，供 CI/测试使用（默认 0 = 一直监听）。
 

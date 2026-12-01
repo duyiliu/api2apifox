@@ -6,6 +6,7 @@ import { analyzeProject } from "../../../src/core/projectAnalyzer";
 import { ConfigOverrides, resolveConfig } from "../../../src/core/config";
 import { EndpointSummary, ProjectAnalysisResult, ResolvedConfigResult, SyncResult } from "../../../src/core/types";
 import { hasImportFailures, previewDeletions, syncProject } from "../../../src/core/syncService";
+import { baselineScopeKey, fileBaselineStore } from "../../../src/core/syncBaseline";
 import { resolveDeletionScope } from "../../../src/core/deletionScope";
 import { deletionPreviewLines, deletionPreviewSummary } from "../../../src/ui/syncPreflight";
 import { DeletionPreview } from "../../../src/openapi/deletionPreview";
@@ -177,8 +178,13 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           process.stderr.write(`api2apifox: ${deletionNotice}\n`);
         }
         let deletions: DeletionPreview | undefined;
+        // 「仅同步变更」与删除传播互斥(syncService 强制忽略删除):预览拉远端快照没有意义,
+        // 但必须让用户知道删除被忽略了,避免「配置开着却没删」被误读成功能失效
+        if (deleting && options.incremental && !options.noIncremental) {
+          process.stderr.write("api2apifox: 「仅同步变更」不执行删除传播,deleteUnmatchedResources 本次忽略(删除请用普通全量同步)\n");
+        }
         // dry-run 承诺「不联网」:不预览、不导入
-        if (deleting && !options.dryRun) {
+        if (deleting && !options.dryRun && !(options.incremental && !options.noIncremental)) {
           // 破坏性操作前必须给出「将删除什么」:拉不到远端就失败,不带着未知范围去删
           deletions = await previewDeletions({
             config: resolved.config,
@@ -191,6 +197,8 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
         if (!options.dryRun) {
           await confirmSync(resolved, analyzed, options, deletions);
         }
+        const baselineStore =
+          resolved.config.syncBaseline !== false ? fileBaselineStore(resolved.config.projectRoot) : undefined;
         const synced = await syncProject({
           config: resolved.config,
           token: resolved.token ?? "",
@@ -198,6 +206,14 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           dryRun: options.dryRun,
           deleteUnmatchedResources: options.deleteUnmatchedResources,
           deletions,
+          incrementalOnly: options.incremental && !options.noIncremental,
+          baselineStore,
+          baselineScopeKey: baselineScopeKey(scope, {
+            files: options.files,
+            endpoints: options.endpoints,
+            tags: options.tags,
+            pathPrefixes: options.pathPrefixes,
+          }),
           scopeType: scope,
           scopeFilters: scopeFilters(options),
           signal: controller.signal,
@@ -492,6 +508,8 @@ async function watchLoop(
         const out = await exportResult(analyzed, resolved, options, signal);
         return { ok: true, summary: `${analyzed.endpoints.length} 个接口 -> ${String(out.output ?? "stdout")}` };
       }
+      const watchBaselineStore =
+        resolved.config.syncBaseline !== false ? fileBaselineStore(resolved.config.projectRoot) : undefined;
       const synced = await syncProject({
         config: resolved.config,
         token: resolved.token ?? "",
@@ -499,6 +517,13 @@ async function watchLoop(
         dryRun: options.dryRun,
         // 无人值守轮次绝不删除；删除必须走一次性 sync 的预览+确认
         deleteUnmatchedResources: false,
+        baselineStore: watchBaselineStore,
+        baselineScopeKey: baselineScopeKey(scope, {
+          files: options.files,
+          endpoints: options.endpoints,
+          tags: options.tags,
+          pathPrefixes: options.pathPrefixes,
+        }),
         scopeType: scope,
         scopeFilters: scopeFilters(options),
         signal,
@@ -691,9 +716,10 @@ function formatTextResult(command: CliOptions["command"], result: unknown, warni
     const base = sync.dryRun
       ? `同步预检完成:项目 ${sync.target.projectId}，${sync.scope.endpointCount} 个接口，未写入 Apifox`
       : `同步完成:项目 ${sync.target.projectId}，${sync.scope.endpointCount} 个接口`;
+    const baselineText = sync.baseline ? formatBaselineText(sync.baseline) : "";
     const reportText = sync.reportPath ? `\n同步报告:${sync.reportPath}` : "";
     const deletionText = sync.deletions?.hasDeletions ? `\n${deletionPreviewSummary(sync.deletions)}` : "";
-    return `${base}${deletionText}${reportText}${warningText}`;
+    return `${base}${baselineText}${deletionText}${reportText}${warningText}`;
   }
   if (command === "doctor") {
     return `${formatDoctorReport(result as DoctorReport)}${warningText}`;
@@ -703,6 +729,31 @@ function formatTextResult(command: CliOptions["command"], result: unknown, warni
     return `watch 结束（${w.action}）：共 ${w.runs} 轮，成功 ${w.okRuns}，失败 ${w.failedRuns}，变更文件 ${w.changedFiles} 个${warningText}`;
   }
   return `${JSON.stringify(result, null, 2)}${warningText}`;
+}
+
+/** 基线差异 → 文本清单:四类各列出接口,过长列表截断到前 20 条 */
+function formatBaselineText(baseline: NonNullable<SyncResult["baseline"]>): string {
+  const sections: [string, { method: string; path: string; name: string }[]][] = [
+    ["新增", baseline.added],
+    ["已变更", baseline.changed],
+    ["未变化", baseline.unchanged],
+    ["源码已删除(Apifox 侧疑似过期)", baseline.removed],
+  ];
+  const head = baseline.hasBaseline ? "" : "\n本地基线:该范围首次同步,尚无上次成功记录(全部按新增处理)";
+  const lines: string[] = [];
+  for (const [label, items] of sections) {
+    lines.push(`${label}: ${items.length} 个`);
+    for (const item of items.slice(0, 20)) {
+      lines.push(`  - ${item.method} ${item.path}${item.name ? `(${item.name})` : ""}`);
+    }
+    if (items.length > 20) {
+      lines.push(`  … 其余 ${items.length - 20} 条见 JSON 输出`);
+    }
+  }
+  if (baseline.schemasChanged) {
+    lines.push("数据模型:有变更");
+  }
+  return `${head}\n基线差异:\n${lines.join("\n")}`;
 }
 
 function relativeFile(root: string, file: string): string {
@@ -879,6 +930,8 @@ ${FILTER_NOTE}
 选项:
 ${COMMON_HELP}
   --dry-run                 只预检，不写入 Apifox（无需 token）
+  --incremental             仅同步变更：相对本地基线的新增/已变更接口才进入导入包
+  --no-incremental          关闭「仅同步变更」（与 --incremental 互斥）
   -y, --yes                 跳过交互确认；非交互环境必须显式传入
   --no-report               不生成并打开同步结果报告页（默认真实同步后在浏览器弹出总结）
   --project-id <id>         目标 Apifox 项目 ID
@@ -897,6 +950,12 @@ ${HELP_FLAG}
 
 ${FILTER_NOTE}
   --timeout-ms 只约束单次尝试；重试的退避等待（1s、3s）不计入该上限，总耗时另计。
+  本地基线（配置 syncBaseline，默认开）：真实同步成功后按「项目 + 同步范围」记录接口摘要，
+  存于项目根的 .api2apifox-sync-baseline.json；--dry-run 会附带与基线的差异清单
+  （新增 / 已变更 / 未变化 / 源码已删除）。全量与 --file/--endpoint/--tag/--path-prefix
+  等筛选同步各有独立基线分区，小范围同步不会冲刷整项目基线。
+  --incremental 需要本地基线：首次同步无基线时按全量处理，数据模型变更也退回全量；
+  相对基线零变化时不发请求。「仅同步变更」与删除传播互斥，deleteUnmatchedResources 会被忽略。
   --delete-unmatched-resources 是破坏性操作：同步前会先拉取 Apifox 现有接口与模型，把将被删除的清单
   打印到 stderr 并要求确认；远端拉不到时直接失败。它只在「整个工作区 + 默认扫描范围」时生效，
   --file / --endpoint 等局部同步、以及用 --include / --exclude 收窄扫描范围的同步都会自动关闭删除。

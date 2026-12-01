@@ -91,6 +91,7 @@ function config(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
     timeoutMs: 5_000,
     // 这些夹具用本机 mock,失败是断言对象;关掉重试以免用例白等退避
     retryCount: 0,
+    syncBaseline: true,
     ...overrides,
   };
 }

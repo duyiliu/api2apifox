@@ -10,6 +10,14 @@ import {
 import { ProjectAnalysisResult, ResolvedConfig, SyncResult } from "./types";
 import { computeDeletionPreview, DeletionPreview } from "../openapi/deletionPreview";
 import { resolveDeletionScope } from "./deletionScope";
+import {
+  BaselineStore,
+  diffBaseline,
+  loadBaselineFile,
+  operationKey,
+  specForEndpoints,
+  updateBaseline,
+} from "./syncBaseline";
 
 /** 同步结果里的逐接口索引与链接口径（JSON 信封消费者据此判断该不该逐条引用） */
 export interface EndpointLinks {
@@ -50,6 +58,23 @@ export interface SyncProjectRequest {
   scopeType?: SyncResult["scope"]["type"];
   /** 范围筛选明细(--tag/--path-prefix/--file/--endpoint);写入 result.scope.filters */
   scopeFilters?: SyncResult["scope"]["filters"];
+  /**
+   * 仅同步变更(Issue #9):只把相对本地基线「新增/已变更」的接口放进导入包。
+   * 需要 baselineStore;无基线时按全量处理(首次同步本身就是全量)。
+   * 增量导入包是子集,deleteUnmatchedResources 在其中永不生效(会误删未上传接口)。
+   */
+  incrementalOnly?: boolean;
+  /**
+   * 基线存储(按 projectRoot/项目隔离,由调用方构造:CLI 用文件,扩展用 workspaceState)。
+   * 传入后:dry-run 与真实同步结果附带四类差异清单,真实同步成功后回写基线。
+   * config.syncBaseline=false 时忽略该存储。
+   */
+  baselineStore?: BaselineStore;
+  /**
+   * 同步范围的基线分区键(由调用方用 baselineScopeKey 生成或自定义前缀),
+   * 保证同一项目下不同 scope 的基线互不覆盖;缺省按 scopeType 定稿为 "workspace"。
+   */
+  baselineScopeKey?: string;
   signal?: AbortSignal;
   /**
    * 重试记录回调:成功与失败两条路径都会调用一次(失败时没有返回值可读)。
@@ -74,18 +99,68 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
     endpoints: [],
     endpointLinks: { mode: "project" },
   };
+  // 本地基线差异(Issue #9):dry-run 与真实同步都算,先于一切网络操作(纯本地比对)
+  const scopeKey = request.baselineScopeKey ?? "workspace";
+  const baselineEnabled = config.syncBaseline !== false && request.baselineStore !== undefined;
+  const baselineFile = baselineEnabled && request.baselineStore ? loadBaselineFile(request.baselineStore) : undefined;
+  const previous = baselineFile?.projects[String(config.projectId)]?.[scopeKey];
+  const baselineDiff = baselineEnabled ? diffBaseline(previous, analyzed.spec, analyzed.endpoints) : undefined;
+  if (baselineDiff) {
+    base.baseline = baselineDiff;
+  }
+
   if (request.dryRun || !analyzed.endpoints.length) {
     return { ...base, ...endpointIndex(config, analyzed, [], base.dryRun) };
   }
+
+  // 仅同步变更:新增/已变更进入导入包。components 始终整体随包上传,因此 schema 变更
+  // 不需要全量兜底——裁剪后的包里照样带着新模型。真正需要全量的唯一情形:
+  // 没有任何接口变脏、但模型变了(此时窄包是空的,必须全量把模型变化带上去)。
+  // 无基线时本身就是首次同步,导入包保持全量。
+  let uploadEndpoints = analyzed.endpoints;
+  let uploadSpec = analyzed.spec;
+  let incremental = false;
+  if (request.incrementalOnly && baselineDiff?.hasBaseline) {
+    incremental = true;
+    const dirty = new Set(
+      [...baselineDiff.added, ...baselineDiff.changed].map((entry) => operationKey(entry.method, entry.path))
+    );
+    const dirtyEndpoints = analyzed.endpoints.filter((ep) => dirty.has(operationKey(ep.method, ep.path)));
+    if (dirtyEndpoints.length) {
+      uploadEndpoints = dirtyEndpoints;
+      uploadSpec = specForEndpoints(analyzed.spec, uploadEndpoints);
+    } else if (!baselineDiff.schemasChanged) {
+      // 接口与模型都没变:裁剪为空,下面的零变化早退会跳过网络请求
+      uploadEndpoints = [];
+      uploadSpec = specForEndpoints(analyzed.spec, uploadEndpoints);
+    }
+    // dirty 为空但 schemasChanged:导入包保持全量(「仅同步变更」语义内传播模型变更的最小安全集)
+  }
+  if (incremental && !uploadEndpoints.length) {
+    // 相对基线零变化:不发请求,结果与 dry-run 同形但 dryRun 标记为 false(调用方确实要求执行)
+    return {
+      ...base,
+      ...endpointIndex(config, analyzed, [], base.dryRun),
+      notices: [...(base.notices ?? []), "相对上次成功同步没有变化,未上传任何接口"],
+    };
+  }
+
   const deletion = resolveDeletionScope({
     requested: request.deleteUnmatchedResources ?? config.deleteUnmatchedResources,
     scopeType,
     include: config.include,
     exclude: config.exclude,
   });
+  // 「仅同步变更」与删除传播互斥:增量导入包通常是子集,开删除会把未上传接口当成「未匹配」误删;
+  // 即使 schema 兜底为全量,「仅同步变更」语义也是最小 footprint,删除请走一次普通全量同步。
+  const deletionEnabled = deletion.enabled && !incremental;
+  const incrementalDeletionNotice =
+    deletion.enabled && incremental
+      ? "「仅同步变更」不执行删除传播:deleteUnmatchedResources 已在本次忽略(删除请用普通全量同步)"
+      : undefined;
   // 预览必须在导入之前算:导入一旦带上 deleteUnmatchedResources,远端就已经删完了,
   // 之后再导出快照只会得到「什么都没删」的假象。
-  const deletions = deletion.enabled
+  const deletions = deletionEnabled
     ? request.deletions ?? (await previewDeletionsFor(config, request, analyzed))
     : undefined;
   const client = new ApifoxClient(
@@ -98,11 +173,11 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
   );
   let imported: ImportResult;
   try {
-    imported = await client.importOpenapi(config.projectId, JSON.stringify(analyzed.spec), {
+    imported = await client.importOpenapi(config.projectId, JSON.stringify(uploadSpec), {
       targetSchemaFolderId: config.schemaFolderId > 0 ? config.schemaFolderId : undefined,
       endpointOverwriteBehavior: config.endpointConflictBehavior,
       schemaOverwriteBehavior: config.schemaConflictBehavior,
-      deleteUnmatchedResources: deletion.enabled,
+      deleteUnmatchedResources: deletionEnabled,
       updateFolderOfChangedEndpoint: config.updateFolderOfChangedEndpoint,
     });
   } finally {
@@ -111,6 +186,30 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
       request.onRetry?.(client.retryEvents);
     }
   }
+  // 有失败项时不回写基线:失败接口下次仍会出现在差异清单里,避免把半失败状态记成已同步
+  const importClean =
+    imported.errors.length === 0 &&
+    !Object.keys(imported.counters).some((k) => /Failed$/i.test(k) && imported.counters[k] > 0);
+  if (baselineEnabled && request.baselineStore && importClean) {
+    try {
+      const next = updateBaseline(baselineFile, {
+        projectId: config.projectId,
+        scopeKey,
+        spec: analyzed.spec,
+        endpoints: analyzed.endpoints,
+        merge: incremental,
+        // 增量(merge)模式下分不清「未上传的未变接口」与「源码已删除接口」,
+        // 必须显式点名本次真正被清出远端的基线键(仅全量删除语义下才可能非空)
+        clearedRemoved: deletionEnabled,
+        removedKeys:
+          deletionEnabled && baselineDiff ? baselineDiff.removed.map((entry) => operationKey(entry.method, entry.path)) : [],
+      });
+      request.baselineStore.save(next);
+    } catch {
+      // 基线写失败不阻断同步:下一次同步按无基线处理即可
+    }
+  }
+  const notices = [deletion.notice, incrementalDeletionNotice].filter((item): item is string => Boolean(item));
   return {
     ...base,
     counters: imported.counters,
@@ -118,7 +217,7 @@ export async function syncProject(request: SyncProjectRequest): Promise<SyncProj
     ...endpointIndex(config, analyzed, imported.endpoints ?? [], base.dryRun, imported),
     ...(client.retryEvents.length ? { retries: client.retryEvents } : {}),
     ...(deletions ? { deletions } : {}),
-    ...(deletion.notice ? { notices: [deletion.notice] } : {}),
+    ...(notices.length ? { notices } : {}),
   };
 }
 

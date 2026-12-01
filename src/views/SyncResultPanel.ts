@@ -302,7 +302,7 @@ export class SyncResultPanel {
       .result-banner { align-items: flex-start; flex-direction: column; }
       input[type="search"] { min-width: 180px; width: 100%; }
       .tools { width: 100%; }
-      #endpointTable th:nth-child(4), #endpointTable td:nth-child(4) { display: none; }
+      #endpointTable th:nth-child(5), #endpointTable td:nth-child(5) { display: none; }
     }
     @media (prefers-reduced-motion: reduce) {
       * { transition: none !important; }
@@ -358,6 +358,17 @@ export class SyncResultPanel {
     <ul class="issues" id="issueList"></ul>
   </div>
 
+  <div class="section hidden" id="baselineSection">
+    <div class="section-head"><h2>本地基线差异<span class="count" id="baselineCount"></span></h2></div>
+    <p class="muted" id="baselineMeta"></p>
+    <div class="table-wrap"><table id="baselineTable">
+      <thead>
+        <tr><th>类别</th><th>接口</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table></div>
+  </div>
+
   <div class="section">
     <div class="section-head">
       <h2>接口清单<span class="count" id="endpointCount"></span></h2>
@@ -381,6 +392,7 @@ export class SyncResultPanel {
           <th class="sortable" data-key="name" tabindex="0" role="button">接口名称</th>
           <th class="sortable" data-key="method" tabindex="0" role="button">方法</th>
           <th class="sortable" data-key="path" tabindex="0" role="button">路径</th>
+          <th>基线</th>
           <th class="sortable" data-key="folder" tabindex="0" role="button">目录</th>
           <th class="sortable" data-key="file" tabindex="0" role="button">源文件</th>
           <th class="sortable" data-key="status" tabindex="0" role="button">同步结果</th>
@@ -519,6 +531,17 @@ export class SyncResultPanel {
         path.textContent = row.path;
         tr.appendChild(path);
 
+        const baselineTd = document.createElement("td");
+        const baselineLabel = { added: "🆕 新增", changed: "✏️ 已变更", unchanged: "✔ 未变化" };
+        if (row.baselineStatus) {
+          baselineTd.textContent = baselineLabel[row.baselineStatus] || "—";
+          baselineTd.title = "相对上次成功同步(本地基线)";
+        } else {
+          baselineTd.textContent = "—";
+        }
+        baselineTd.className = "muted";
+        tr.appendChild(baselineTd);
+
         const folder = document.createElement("td");
         folder.textContent = row.folder;
         tr.appendChild(folder);
@@ -610,6 +633,36 @@ export class SyncResultPanel {
       }
     }
 
+    const BASELINE_CATEGORY = [["新增", "added"], ["已变更", "changed"], ["未变化", "unchanged"], ["远端疑似过期", "removed"]];
+    function renderBaseline() {
+      const section = el("baselineSection");
+      const baseline = report && report.baseline;
+      section.classList.toggle("hidden", !baseline);
+      if (!baseline) { return; }
+      const meta = baseline.hasBaseline
+        ? "相对上次成功同步" + (baseline.schemasChanged ? "(数据模型有变更)" : "") + ";疑似过期接口只标记不删除(远端清理由 deleteUnmatchedResources 显式开启)"
+        : "该范围首次同步,尚无上次成功记录,全部按新增处理";
+      el("baselineMeta").textContent = meta;
+      const counts = BASELINE_CATEGORY.map(function (item) { return item[0] + " " + (baseline[item[1]] || []).length; });
+      setText("baselineCount", " " + counts.join(" · "));
+      const tbody = el("baselineTable").querySelector("tbody");
+      tbody.textContent = "";
+      for (const pair of BASELINE_CATEGORY) {
+        const items = baseline[pair[1]] || [];
+        for (const item of items) {
+          const tr = document.createElement("tr");
+          const cat = document.createElement("td");
+          cat.textContent = pair[0];
+          cat.className = "muted";
+          tr.appendChild(cat);
+          const ep = document.createElement("td");
+          ep.textContent = item.method + " " + item.path + (item.name ? "(" + item.name + ")" : "");
+          tr.appendChild(ep);
+          tbody.appendChild(tr);
+        }
+      }
+    }
+
     function render() {
       if (!report) { return; }
       setText("metaTarget", report.target);
@@ -629,6 +682,7 @@ export class SyncResultPanel {
       statusNote.classList.toggle("hidden", !statusInfo.reason);
       renderResultBanner();
       renderSummary();
+      renderBaseline();
       renderEndpoints();
       renderIssues();
     }

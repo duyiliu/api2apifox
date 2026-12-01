@@ -37,6 +37,7 @@ interface FileConfig {
   workspaceModules?: unknown;
   timeoutMs?: unknown;
   retryCount?: unknown;
+  syncBaseline?: unknown;
   title?: unknown;
   $schema?: unknown;
 }
@@ -72,6 +73,7 @@ export interface ConfigOverrides {
   workspaceModules?: boolean;
   timeoutMs?: number;
   retryCount?: number;
+  syncBaseline?: boolean;
   title?: string;
 }
 
@@ -145,6 +147,8 @@ export function resolveConfig(
     timeoutMs: 300_000,
     // 429/5xx 与瞬时网络错误默认再试 2 次(1s、3s),0 完全关闭
     retryCount: 2,
+    // 本地同步基线默认开启(Issue #9):--dry-run 差异清单与「仅同步变更」都靠它;false 退回无基线旧行为
+    syncBaseline: true,
   };
 
   type SourceKey = keyof Omit<ResolvedConfig, "projectRoot" | "title">;
@@ -186,6 +190,7 @@ export function resolveConfig(
   applyFile(config, sources, "workspaceModules", booleanValue(fileConfig.workspaceModules, "workspaceModules", diagnostics), fileSource);
   applyFile(config, sources, "timeoutMs", numberValue(fileConfig.timeoutMs, "timeoutMs", diagnostics), fileSource);
   applyFile(config, sources, "retryCount", numberValue(fileConfig.retryCount, "retryCount", diagnostics), fileSource);
+  applyFile(config, sources, "syncBaseline", booleanValue(fileConfig.syncBaseline, "syncBaseline", diagnostics), fileSource);
   applyFile(config, sources, "openapiInfoVersion", openapiInfoVersionValue(fileConfig.openapiInfoVersion, diagnostics), fileSource);
   if (typeof fileConfig.title === "string" && fileConfig.title.trim()) {
     config.title = fileConfig.title.trim();
@@ -269,6 +274,7 @@ function validateKnownKeys(config: FileConfig, configPath: string, diagnostics: 
     "workspaceModules",
     "timeoutMs",
     "retryCount",
+    "syncBaseline",
     "token",
   ]);
   for (const key of Object.keys(config)) {
