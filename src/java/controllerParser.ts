@@ -1,7 +1,7 @@
 import { collectAnnotations, parseArgsText } from "./annotation";
 import { CstNode, childAll, childNode, findAll, isCstNode, nodeJavadoc, nodeText, tokenImage, typeNameOf } from "./cst";
 import { parseJavadoc } from "./javadoc";
-import { parseTypeText, simpleName } from "./typeText";
+import { parseTypeText, resolveTypeBinding, simpleName, substituteTypeText, TypeBindings, TypeRef } from "./typeText";
 import { entriesForFile, HelperProperties } from "../config/helperProperties";
 import { evalCondition, evalRuleValue, RuleContext } from "./ruleEval";
 import { normalizeStatus } from "./httpStatus";
@@ -128,7 +128,8 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
       const { typeName, typeAnnotations } = site;
 
       // 继承链:具体类型在首位,父类/接口按 BFS 在后(仅工作区源码内可定位的类型)
-      const chain = sites ? superTypeChain(site, sites.byName) : [];
+      const chainEntries: ChainEntry[] = sites ? superTypeChain(site, sites.byName) : [];
+      const chain = chainEntries.map((e) => e.site);
       const hierarchy = [site, ...chain];
 
       // 类型风格判定:具体类型优先,抽象基类标注 @RestController 时由父类兜底
@@ -220,7 +221,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
       const classConditions = classMappingConditionsOf(hierarchy);
 
       // 收集方法:本类声明的 + 继承链上未被覆写的父类/接口方法(具体类型优先)
-      const methodHits = collectMethodHits(site, chain);
+      const methodHits = collectMethodHits({ site, bindings: new Map() }, chainEntries);
 
       // 类级鉴权要求:继承链上所有类型的类级鉴权注解(具体类在前),
       // 与 Spring Security 的类级注解继承口径一致;无鉴权注解时为空数组
@@ -413,6 +414,8 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
                 controller: typeName,
                 declaringType: hit.site.typeName,
                 ownerPath: pf.fsPath,
+                bindings: hit.bindings,
+                declaringTypeParams: typeParamsOfSite(hit.site),
                 methodName,
                 methodAnnotations,
                 security: [...classSecurity, ...collectSecurityRequirements(methodAnnotations, "method")],
@@ -602,10 +605,10 @@ function typeTextName(text: string): string {
   return simpleName(parseTypeText(text).name);
 }
 
-/** 直接父类型名:类取 extends 的类 + implements 的接口;接口取 extends 的接口 */
-function directSuperTypeNames(site: TypeSite): string[] {
+/** 直接父类型(含泛型实参):类取 extends 的类 + implements 的接口;接口取 extends 的接口 */
+function directSuperTypes(site: TypeSite): TypeRef[] {
   const source = site.pf.source;
-  const names: string[] = [];
+  const refs: TypeRef[] = [];
   const pushInterfaceList = (holder: CstNode | undefined) => {
     const list = childNode(holder, "interfaceTypeList");
     if (!list) {
@@ -613,9 +616,10 @@ function directSuperTypeNames(site: TypeSite): string[] {
     }
     for (const it of childAll(list, "interfaceType").filter(isCstNode)) {
       const classType = childNode(it, "classType");
-      const name = classType ? typeTextName(nodeText(source, classType)) : "";
-      if (name && name !== "Object") {
-        names.push(name);
+      const text = classType ? nodeText(source, classType) : "";
+      const name = text ? typeTextName(text) : "";
+      if (classType && name && name !== "Object") {
+        refs.push(parseTypeText(text));
       }
     }
   };
@@ -624,27 +628,55 @@ function directSuperTypeNames(site: TypeSite): string[] {
   } else {
     const ext = childNode(site.inner, "classExtends");
     const classType = ext ? childNode(ext, "classType") : undefined;
-    const superName = classType ? typeTextName(nodeText(source, classType)) : "";
-    if (superName && superName !== "Object") {
-      names.push(superName);
+    const text = classType ? nodeText(source, classType) : "";
+    const superName = text ? typeTextName(text) : "";
+    if (classType && superName && superName !== "Object") {
+      refs.push(parseTypeText(text));
     }
     pushInterfaceList(childNode(site.inner, "classImplements"));
   }
-  return names;
+  return refs;
+}
+
+/** 类型声明上的泛型形参名(如 `Base<T, R>` -> ["T","R"]) */
+function typeParamsOfSite(site: TypeSite): string[] {
+  return typeParamNamesOf(site.inner);
+}
+
+/** 声明节点上的泛型形参名(`typeParameters` 下按声明顺序) */
+function typeParamNamesOf(decl: CstNode | undefined): string[] {
+  const tp = childNode(decl, "typeParameters");
+  if (!tp) {
+    return [];
+  }
+  const list = childNode(tp, "typeParameterList") ?? tp;
+  return childAll(list, "typeParameter")
+    .filter(isCstNode)
+    .map((n) => typeNameOf(n))
+    .filter((s) => s.length > 0);
+}
+
+/** 继承链上的一项:类型站点 + 该站点泛型形参在具体类型下的绑定(形参名 -> 实参) */
+interface ChainEntry {
+  site: TypeSite;
+  bindings: TypeBindings;
 }
 
 /**
  * 收集继承链(具体类型在前,父类/接口按 BFS 在后,去重)。
  * 只含工作区源码内可定位的类型;依赖 jar 中的父类没有方法源码,自然跳过。
+ * 沿链把泛型实参绑定到父类型的形参上(`Base<User>` -> T = User),多级继承逐级替换
+ * (`Mid<U> extends Base<U>` + `UserController extends Mid<User>` -> Base 的 T = User)。
  */
-function superTypeChain(root: TypeSite, sites: Map<string, TypeSite>): TypeSite[] {
-  const chain: TypeSite[] = [];
+function superTypeChain(root: TypeSite, sites: Map<string, TypeSite>): ChainEntry[] {
+  const chain: ChainEntry[] = [];
   const visited = new Set<string>([root.typeName]);
-  let frontier: TypeSite[] = [root];
+  let frontier: ChainEntry[] = [{ site: root, bindings: new Map() }];
   while (frontier.length) {
-    const next: TypeSite[] = [];
-    for (const site of frontier) {
-      for (const name of directSuperTypeNames(site)) {
+    const next: ChainEntry[] = [];
+    for (const entry of frontier) {
+      for (const ref of directSuperTypes(entry.site)) {
+        const name = simpleName(ref.name);
         if (visited.has(name)) {
           continue;
         }
@@ -653,8 +685,18 @@ function superTypeChain(root: TypeSite, sites: Map<string, TypeSite>): TypeSite[
           continue;
         }
         visited.add(name);
-        chain.push(sup);
-        next.push(sup);
+        const bindings: TypeBindings = new Map();
+        typeParamsOfSite(sup).forEach((param, i) => {
+          const arg = ref.args[i];
+          if (arg) {
+            // 实参里的形参沿用当前层的绑定(多级继承:Mid<U> 的 U 已绑定为 User)
+            const inherited = resolveTypeBinding(arg.name, entry.bindings);
+            bindings.set(param, inherited && !arg.args.length ? inherited : arg);
+          }
+        });
+        const item: ChainEntry = { site: sup, bindings };
+        chain.push(item);
+        next.push(item);
       }
     }
     frontier = next;
@@ -762,16 +804,19 @@ interface MethodHit {
   modifierKey: string;
   /** 声明该方法的类型站点(继承方法为其父类/接口) */
   site: TypeSite;
+  /** 方法签名中的泛型形参绑定(继承方法按具体类型的实参实例化;本类声明为空) */
+  bindings: TypeBindings;
 }
 
 /** 取类型体内直接声明的方法(类/接口的包装节点与修饰符规则不同;Javadoc 附着在最近的包装节点上) */
-function declaredMethodsOf(site: TypeSite): MethodHit[] {
+function declaredMethodsOf(entry: ChainEntry): MethodHit[] {
+  const { site, bindings } = entry;
   const hits: MethodHit[] = [];
   if (site.isInterface) {
     for (const member of childAll(childNode(site.inner, "interfaceBody"), "interfaceMemberDeclaration").filter(isCstNode)) {
       const m = childNode(member, "interfaceMethodDeclaration");
       if (m) {
-        hits.push({ method: m, wrapper: member, modifierKey: "interfaceMethodModifier", site });
+        hits.push({ method: m, wrapper: member, modifierKey: "interfaceMethodModifier", site, bindings });
       }
     }
     return hits;
@@ -780,7 +825,7 @@ function declaredMethodsOf(site: TypeSite): MethodHit[] {
     const memberDecl = childNode(member, "classMemberDeclaration") ?? childNode(member, "memberDeclaration");
     const m = childNode(memberDecl, "methodDeclaration");
     if (m) {
-      hits.push({ method: m, wrapper: member, modifierKey: "methodModifier", site });
+      hits.push({ method: m, wrapper: member, modifierKey: "methodModifier", site, bindings });
     }
   }
   return hits;
@@ -794,7 +839,7 @@ function hasNonHandlerModifier(method: CstNode, modifierKey: string): boolean {
 }
 
 /** 收集方法:本类声明的 + 继承链上的父类/接口方法(具体类型优先,后续按签名去重) */
-function collectMethodHits(root: TypeSite, chain: TypeSite[]): MethodHit[] {
+function collectMethodHits(root: ChainEntry, chain: ChainEntry[]): MethodHit[] {
   const hits = declaredMethodsOf(root);
   for (const sup of chain) {
     for (const hit of declaredMethodsOf(sup)) {
@@ -1058,6 +1103,10 @@ interface EndpointArgs {
   declaringType?: string;
   /** 具体 Controller 源文件(继承接口时与声明文件不同) */
   ownerPath?: string;
+  /** 方法声明类型上的泛型形参绑定(继承自 `Base<User>` 时 T = User);本类声明时为空 */
+  bindings?: TypeBindings;
+  /** 声明类型的泛型形参名(用于区分「未绑定的形参」与普通类型名) */
+  declaringTypeParams?: string[];
   methodName: string;
   methodAnnotations: AnnotationInfo[];
   /** 类级 + 方法级鉴权要求(原文透传,方法级不覆盖类级) */
@@ -1079,6 +1128,38 @@ interface EndpointArgs {
 
 function buildEndpoint(pf: ParsedFile, warnings: string[], a: EndpointArgs): EndpointInfo {
   const javadoc = parseJavadoc(nodeJavadoc(a.wrapper));
+
+  // 泛型形参实例化:继承自 `Base<User>` 的方法签名里 `T` 按具体类型替换(与 DTO 泛型绑定同口径)。
+  // 替换不到的形参(继承时未给实参,或实参本身仍是形参)保留原文并告警,不静默输出裸 `T`。
+  const typeParams = new Set(a.declaringTypeParams ?? []);
+  // 方法自身声明的形参(<T> T find())遮蔽类型级形参,不参与继承绑定
+  // (方法的 typeParameters 挂在 methodHeader 下,不是 methodDeclaration 的直接子节点)
+  const shadowed = typeParamNamesOf(childNode(a.method, "methodHeader") ?? a.method);
+  for (const own of shadowed) {
+    typeParams.delete(own);
+  }
+  const effectiveBindings: TypeBindings | undefined = shadowed.length && a.bindings
+    ? new Map([...a.bindings].filter(([name]) => !shadowed.includes(name)))
+    : a.bindings;
+  const unboundWarned = new Set<string>();
+  const instantiate = (text: string): string => {
+    if (!effectiveBindings?.size && !typeParams.size) {
+      return text;
+    }
+    const substituted = substituteTypeText(text, effectiveBindings, typeParams);
+    for (const variable of substituted.unbound) {
+      const declared = a.declaringType && a.declaringType !== a.controller ? a.declaringType : a.controller;
+      const message =
+        declared === a.controller
+          ? `${a.controller}.${a.methodName}: 泛型形参 ${variable} 属于 ${declared},无法从继承链推断具体类型,已按原样输出`
+          : `${a.controller}.${a.methodName}: 泛型形参 ${variable} 未绑定(继承 ${declared} 时未提供具体类型),已按原样输出`;
+      if (!unboundWarned.has(message)) {
+        unboundWarned.add(message);
+        warnings.push(message);
+      }
+    }
+    return substituted.text;
+  };
 
   const operationAnn = findAnn(a.methodAnnotations, "Operation");
   const apiOperation = findAnn(a.methodAnnotations, "ApiOperation");
@@ -1114,7 +1195,7 @@ function buildEndpoint(pf: ParsedFile, warnings: string[], a: EndpointArgs): End
     }
     const annotations = collectAnnotations(childAll(regular, "variableModifier").filter(isCstNode), pf.source);
     const typeNode = childNode(regular, "unannType");
-    const typeText = typeNode ? nodeText(pf.source, typeNode).trim() : "Object";
+    const typeText = instantiate(typeNode ? nodeText(pf.source, typeNode).trim() : "Object");
     const paramName = tokenImage(childNode(regular, "variableDeclaratorId"), "Identifier") ?? "";
     if (!paramName) {
       continue;
@@ -1302,7 +1383,8 @@ function buildEndpoint(pf: ParsedFile, warnings: string[], a: EndpointArgs): End
   // ---- 返回类型 ----
   const headerNode = childNode(a.method, "methodHeader") ?? a.method;
   const resultNode = childNode(headerNode, "result");
-  const returnType = resultNode ? extractReturnType(pf, resultNode) : undefined;
+  const rawReturnType = resultNode ? extractReturnType(pf, resultNode) : undefined;
+  const returnType = rawReturnType === undefined ? undefined : instantiate(rawReturnType);
   const responseDescription = javadoc?.returns?.trim() || "OK";
 
   // Actuator:@Selector 参数按顺序追加到路径
@@ -1331,7 +1413,7 @@ function buildEndpoint(pf: ParsedFile, warnings: string[], a: EndpointArgs): End
     ...(a.ownerPath && a.ownerPath !== pf.fsPath ? { ownerFsPath: a.ownerPath } : {}),
     ...(a.declaringType && a.declaringType !== a.controller ? { declaringType: a.declaringType } : {}),
     flavor: a.flavor,
-    extraResponses: collectExtraResponses(a.methodAnnotations),
+    extraResponses: instantiateResponses(collectExtraResponses(a.methodAnnotations), instantiate),
     consumes: a.consumes.length ? a.consumes : undefined,
     produces: a.produces.length ? a.produces : undefined,
     methodRange: methodRangeOf(a.method),
@@ -1433,6 +1515,14 @@ function collectImplicitParams(annotations: AnnotationInfo[]): ImplicitParam[] {
     });
   }
   return out;
+}
+
+/** 额外响应体类型文本同样按泛型形参实例化(@ApiResponse(schema = @Schema(implementation = T.class)) 等) */
+function instantiateResponses(responses: ResponseInfo[], instantiate: (text: string) => string): ResponseInfo[] {
+  if (!responses.length) {
+    return responses;
+  }
+  return responses.map((r) => (r.schemaText ? { ...r, schemaText: instantiate(r.schemaText) } : r));
 }
 
 /** 把 "@ApiImplicitParam(...)" 等(可能带嵌套限定前缀)的注解原文解析回 AnnotationInfo */
