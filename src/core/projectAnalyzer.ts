@@ -55,6 +55,9 @@ export async function analyzeProject(request: AnalyzeProjectRequest): Promise<Pr
     enumFieldDoc: config.enumFieldDoc,
     securityDocMode: config.securityDocMode,
     conditionDocMode: config.conditionDocMode,
+    // Spring 6 声明式 HTTP 客户端解析开关:配置/环境变量已解析进 ResolvedConfig,
+    // 这里不传就等于整条 #23 功能在任何产品入口都不可达
+    includeHttpExchange: config.includeHttpExchange,
     folderOf,
     pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
     pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,

@@ -60,6 +60,18 @@ public class ListController {
 }
 `;
 
+/** Spring 6 声明式 HTTP 客户端:只有 apifoxHelper.includeHttpExchange 打开时才会产接口 */
+const HTTP_EXCHANGE_FIXTURE = `import org.springframework.web.service.annotation.GetExchange;
+import org.springframework.web.service.annotation.HttpExchange;
+import org.springframework.web.bind.annotation.PathVariable;
+
+@HttpExchange("/order")
+public interface OrderClient {
+  @GetExchange("/{id}")
+  Object get(@PathVariable("id") Long id);
+}
+`;
+
 /** 远端现状:有一个本地 spec 里不存在的接口与数据模型,删除传播才会真的删东西 */
 const REMOTE_DOC = {
   openapi: "3.0.0",
@@ -75,6 +87,8 @@ function createHarness(): Harness {
   fs.mkdirSync(path.join(root, "src/main/java/demo"), { recursive: true });
   const javaFile = path.join(root, "src/main/java/demo/ListController.java");
   fs.writeFileSync(javaFile, JAVA_FIXTURE, "utf8");
+  const httpExchangeFile = path.join(root, "src/main/java/demo/OrderClient.java");
+  fs.writeFileSync(httpExchangeFile, HTTP_EXCHANGE_FIXTURE, "utf8");
 
   const requests: RecordedRequest[] = [];
   const warnings: RecordedWarning[] = [];
@@ -91,6 +105,7 @@ function createHarness(): Harness {
     apiBaseUrl: "",
     deleteUnmatchedResources: true,
     conditionDocMode: "off",
+    includeHttpExchange: false,
     // 关闭依赖解析与 application 前缀读取:测试只关心接线,不需要磁盘上的 Maven 仓库
     dependencyRepos: [],
     dependencyJars: [],
@@ -104,7 +119,11 @@ function createHarness(): Harness {
   };
 
   const workspaceFolder = { uri: { fsPath: root, scheme: "file" }, name: "wiring", index: 0 };
-  const javaUris = [{ fsPath: javaFile, scheme: "file", toString: () => `file://${javaFile}` }];
+  const javaUris = [javaFile, httpExchangeFile].map((fsPath) => ({
+    fsPath,
+    scheme: "file",
+    toString: () => `file://${fsPath}`,
+  }));
 
   const treeView: any = {
     description: undefined,
@@ -349,7 +368,7 @@ function lastImportedSpec(harness: Harness): any {
   return JSON.parse((imported!.body as { input: string }).input);
 }
 
-test("extension 接线:删除传播与 conditionDocMode 都不能只在上传层/解析层生效", async (t) => {
+test("extension 接线:上传层/解析层绿了不代表入口接了线(#20 / #54 / #23 / Q-4)", async (t) => {
   const harness = createHarness();
   const apifox = await startApifox(harness);
   harness.config.apiBaseUrl = apifox.baseUrl;
@@ -421,16 +440,45 @@ test("extension 接线:删除传播与 conditionDocMode 都不能只在上传层
       );
     });
 
-    await t.test("conditionDocMode 变化触发接口树刷新(treeAnalysisConfigKeys)", async () => {
-      const before = harness.findFilesCalls.length;
-      harness.fireConfigChange("apifoxHelper.conditionDocMode");
-      // 树刷新有 500ms 合并防抖
-      await new Promise((resolve) => setTimeout(resolve, 900));
-      assert.ok(
-        harness.findFilesCalls.length > before,
-        "改 conditionDocMode 必须触发树刷新(重新扫描),否则界面仍显示旧文档口径"
+    await t.test("includeHttpExchange 进 analyzeOptions:开启后 spec 出现 client: 目录", async () => {
+      harness.requests.length = 0;
+      harness.config.includeHttpExchange = false;
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      const before = lastImportedSpec(harness);
+      assert.equal(
+        Object.keys(before.paths ?? {}).some((p) => p.startsWith("/order")),
+        false,
+        `默认关闭时 @HttpExchange 接口不应进 spec:${JSON.stringify(Object.keys(before.paths ?? {}))}`
       );
+
+      harness.requests.length = 0;
+      harness.config.includeHttpExchange = true;
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      const after = lastImportedSpec(harness);
+      const operation = after.paths?.["/order/{id}"]?.get as
+        | { tags?: string[]; [key: string]: unknown }
+        | undefined;
+      assert.ok(
+        operation,
+        `开启 includeHttpExchange 后必须解析出 @HttpExchange 接口(analyzeOptions 要传该设置):${JSON.stringify(Object.keys(after.paths ?? {}))}`
+      );
+      assert.deepEqual(operation!.tags, ["client:OrderClient"], "出站调用契约的目录要带 client: 前缀");
+      assert.equal(operation!["x-apifox-folder"], "client:OrderClient", "Apifox 建目录用的 x-apifox-folder 同样带前缀");
     });
+
+    // 每一个都是「设置已声明、但不在监听列表里就会静默不刷新」的接线点
+    for (const key of ["apifoxHelper.conditionDocMode", "apifoxHelper.includeHttpExchange", "apifoxHelper.maxDependencyJars"]) {
+      await t.test(`改 ${key} 触发接口树刷新`, async () => {
+        const before = harness.findFilesCalls.length;
+        harness.fireConfigChange(key);
+        // 树刷新有 500ms 合并防抖
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        assert.ok(
+          harness.findFilesCalls.length > before,
+          `改 ${key} 必须触发树刷新(重新扫描),否则界面仍显示旧解析结果`
+        );
+      });
+    }
   } finally {
     await apifox.close();
     harness.dispose();

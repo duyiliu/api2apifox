@@ -402,6 +402,8 @@ export function activate(context: vscode.ExtensionContext): void {
       enumFieldDoc: settings.enumFieldDoc,
       securityDocMode: settings.securityDocMode,
       conditionDocMode: settings.conditionDocMode,
+      // Spring 6 声明式 HTTP 客户端解析:设置里已声明 apifoxHelper.includeHttpExchange,不传等于开关无效
+      includeHttpExchange: settings.includeHttpExchange,
       // 目录命名、依赖 jar 索引与 application 路径前缀无法从 Java 源码派生,纳入结果缓存键,避免设置变化后复用旧结果
       cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, settings.conditionDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
       // 接口路径前缀:按 Controller 源文件所属模块取 application 配置里的 context-path / servlet.path / base-path
@@ -639,6 +641,8 @@ export function activate(context: vscode.ExtensionContext): void {
     "apifoxHelper.helperProperties.enumFieldDoc",
     "apifoxHelper.securityDocMode",
     "apifoxHelper.conditionDocMode",
+    "apifoxHelper.includeHttpExchange",
+    "apifoxHelper.maxDependencyJars",
     "apifoxHelper.dependencyRepos",
     "apifoxHelper.dependencyJars",
     "apifoxHelper.openapiInfoVersion",
