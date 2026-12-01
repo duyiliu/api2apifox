@@ -42,6 +42,7 @@ test("识别全部接口(含 Feign/JAX-RS/Actuator,hidden 除外)", () => {
     // UserDetailController(继承 / 泛型基类 / 嵌套静态类 / record 夹具)
     "GET /api/v1/user-details",
     "GET /api/v1/user-details/{id}",
+    "GET /api/v1/user-details/unwrapped",
     "PUT /api/v1/user-details/{id}/contact",
     // OrderController(internal-migrate 被 @Operation(hidden=true) 排除)
     "GET /api/v1/orders",

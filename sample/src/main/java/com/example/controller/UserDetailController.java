@@ -3,6 +3,7 @@ package com.example.controller;
 import com.example.common.ApiResult;
 import com.example.dto.UserContactRecord;
 import com.example.dto.UserDetailVO;
+import com.example.dto.UnwrappedUserVO;
 import com.example.dto.UserPageResult;
 import com.example.dto.UserQuery;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -50,6 +51,16 @@ public class UserDetailController {
     public ApiResult<UserContactRecord> updateContact(
             @PathVariable("id") Long id,
             @RequestBody UserContactRecord contact) {
+        return ApiResult.ok(null);
+    }
+
+    /**
+     * 组合展平示例
+     *
+     * @return 含 @JsonUnwrapped 展平字段的用户模型
+     */
+    @GetMapping("/unwrapped")
+    public ApiResult<UnwrappedUserVO> getUnwrapped() {
         return ApiResult.ok(null);
     }
 }

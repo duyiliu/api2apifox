@@ -14,7 +14,7 @@ function sampleConfig() {
 
 test("共享 ProjectAnalyzer 扫描 sample 并生成 OpenAPI", async () => {
   const result = await analyzeProject({ config: sampleConfig() });
-  assert.equal(result.scannedFiles, 19);
+  assert.equal(result.scannedFiles, 21);
   assert.ok(result.endpoints.length > 8);
   assert.equal(result.spec.openapi, "3.0.3");
   assert.ok(result.spec.paths["/api/v1/users"]);
@@ -25,7 +25,7 @@ test("--file 只筛选接口但保留全项目类型上下文", async () => {
     config: sampleConfig(),
     files: ["src/main/java/com/example/controller/UserController.java"],
   });
-  assert.equal(result.scannedFiles, 19);
+  assert.equal(result.scannedFiles, 21);
   assert.equal(result.endpoints.length, 8);
   assert.ok(result.endpoints.every((endpoint) => endpoint.controller === "UserController"));
   assert.ok(result.spec.components?.schemas.UserVO);

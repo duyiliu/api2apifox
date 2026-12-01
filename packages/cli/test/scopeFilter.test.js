@@ -153,7 +153,7 @@ test("不带筛选的现有调用行为保持不变(scope.type=workspace)", () =
   const result = run(["scan", "--project", SAMPLE, "--format", "json"]);
   assert.equal(result.status, 0, result.stderr);
   const payload = JSON.parse(result.stdout);
-  assert.equal(payload.result.endpointCount, 25);
+  assert.equal(payload.result.endpointCount, 26);
   assert.equal(payload.result.scope.type, "workspace");
   assert.equal(payload.result.scope.filters, undefined);
 });

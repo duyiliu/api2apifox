@@ -381,16 +381,240 @@ function classSchema(info: ClassInfo, ctx: ResolveContext): JsonSchema {
 }
 
 function classSchemaWithNaming(info: ClassInfo, ctx: ResolveContext, naming: JsonNamingStyle): JsonSchema {
-  const fields: FieldInfo[] = info.fields.length ? info.fields : info.recordComponents;
   // 字段类型在**本类的作用域**下解析:同名嵌套类型优先于顶层类型(与 Java/PSI 一致)
-  const classCtx: ResolveContext = { ...ctx, scope: typeScopeOf(info) };
+  // 顶层展平链从自身开始:防止 A 字段 @JsonUnwrapped A 时无限递归
+  const inner = collectProperties(info, ctx, { chain: [info.qualifiedName] }, naming);
 
-  // 父类字段(含父类泛型绑定)
+  const schema: JsonSchema = {
+    type: "object",
+    title: info.simpleName,
+    description: classDescription(info.annotations, info.javadoc),
+    properties: inner.properties,
+  };
+  if (inner.required.length) {
+    schema.required = inner.required;
+  }
+  return schema;
+}
+
+/** 单个字段的 schema/required 归属;@JsonUnwrapped 字段展平进父模型而非产出嵌套属性 */
+interface FieldPlacement {
+  name: string;
+  schema: JsonSchema;
+  required: boolean;
+}
+
+/**
+ * 处理一个字段:忽略规则/重命名/描述/约束/必填全部与原口径一致;
+ * 带 @JsonUnwrapped 的字段把目标类型的字段提升进宿主(含校验注解与 description,
+ * 支持递归展平与 prefix/suffix),冲突保留首个并告警,循环展平有界并告警。
+ */
+function collectField(
+  owner: ClassInfo,
+  field: FieldInfo,
+  ctx: ResolveContext,
+  properties: Record<string, JsonSchema>,
+  required: string[],
+  unwrap: UnwrapContext,
+  naming: JsonNamingStyle
+): void {
+  // @JsonUnwrapped:不再生成嵌套字段,目标类型的字段展平进宿主。
+  // 忽略语义优先:被 JsonIgnore/hidden/field.ignore/serialize=false 命中的字段连展平都不发生。
+  const rule = fieldRuleEngine(field, owner, ctx);
+  const unwrapped = jsonUnwrappedOf(field);
+  if (
+    unwrapped &&
+    !findAnn(field.annotations, "JsonIgnore") &&
+    !isHidden(field.annotations) &&
+    !rule.ignored &&
+    annBool(findAnn(field.annotations, "JSONField")?.args ?? {}, "serialize") !== false
+  ) {
+    if (unwrapField(owner, field, unwrapped, ctx, properties, required, unwrap)) {
+      return;
+    }
+  }
+
+  if (rule.ignored) {
+    return;
+  }
+  if (findAnn(field.annotations, "JsonIgnore")) {
+    return;
+  }
+  if (isHidden(field.annotations)) {
+    return;
+  }
+  // FASTJSON serialize=false 或 GSON 无Expose 视为忽略;@JSONField(name)/@SerializedName 重命名
+  const jsonField = findAnn(field.annotations, "JSONField");
+  if (jsonField) {
+    const serialize = annBool(jsonField.args, "serialize");
+    if (serialize === false) {
+      return;
+    }
+  }
+  const placement = fieldPlacement(field, rule, ctx, naming);
+  // 同名字段保持原覆盖语义(子类隐藏父类字段、@JsonProperty 重名后者生效);
+  // 展平字段的撞名告警与保留首个由 unwrapField 单独负责。
+  properties[placement.name] = placement.schema;
+  if (placement.required && !required.includes(placement.name)) {
+    required.push(placement.name);
+  }
+}
+
+/** 按既有口径计算字段的输出名、schema 与必填位(重命名/描述/弃用/示例/Bean Validation/规则覆盖) */
+function fieldPlacement(
+  field: FieldInfo,
+  rule: FieldRuleEngineResult,
+  ctx: ResolveContext,
+  naming: JsonNamingStyle
+): FieldPlacement {
+  const jsonProp = findAnn(field.annotations, "JsonProperty");
+  const gsonName = findAnn(field.annotations, "SerializedName");
+  const fastName = findAnn(field.annotations, "JSONField");
+  const propName =
+    rule.fieldName ??
+    ((jsonProp ? annStr(jsonProp.args, "value", "name") : undefined) ??
+      (gsonName ? annStr(gsonName.args, "value", "name") : undefined) ??
+      (fastName ? annStr(fastName.args, "name") : undefined) ??
+      (naming === "none" ? field.name : applyJsonNaming(naming, field.name)));
+  let schema = resolveTypeText(field.typeText, ctx);
+  // field.type 规则:整个替换输出 schema 类型(覆盖 $ref/数组/对象形态),保留 nullable
+  if (rule.typeOverride) {
+    const overridden: JsonSchema = { type: rule.typeOverride.type };
+    if (rule.typeOverride.format) {
+      overridden.format = rule.typeOverride.format;
+    }
+    if (schema.nullable) {
+      overridden.nullable = true;
+    }
+    schema = overridden;
+  }
+  const desc = schemaDescription(field.annotations, field.javadoc?.description);
+  let finalDesc = rule.appendDesc(desc, field, ctx);
+  // 字段级 @Deprecated:javadoc 的 @deprecated 文本原文拼进 description(与注解/规则描述共存)
+  if (field.deprecated) {
+    const depNote = field.javadoc?.deprecated?.trim();
+    const suffix = depNote ? `@deprecated ${depNote}` : "@deprecated";
+    finalDesc = finalDesc ? `${finalDesc}\n${suffix}` : suffix;
+  }
+  if (finalDesc) {
+    schema = withRefSiblings(schema, { description: finalDesc });
+  }
+  if (field.deprecated) {
+    schema = withRefSiblings(schema, { deprecated: true });
+  }
+  const example = schemaExample(field.annotations);
+  if (example) {
+    schema = withRefSiblings(schema, { example });
+  }
+  schema = applyConstraints(field.annotations, schema);
+
+  // 必填判定:@JsonProperty/@NotNull 家族 + swagger 注解
+  // @ApiModelProperty(required=true)、@Schema(required=true 或 requiredMode=REQUIRED);
+  // requiredMode 实参可能是 RequiredMode.REQUIRED 全限定写法,取最后一段比较
+  const schemaAnn = findAnn(field.annotations, "Schema");
+  const apiProp = findAnn(field.annotations, "ApiModelProperty");
+  const requiredMode = schemaAnn ? annStr(schemaAnn.args, "requiredMode")?.split(".").pop() : undefined;
+  let isRequired =
+    annBool(jsonProp?.args ?? {}, "required") === true ||
+    !!findAnn(field.annotations, "NotNull", "NotBlank", "NotEmpty") ||
+    (apiProp ? annBool(apiProp.args, "required") === true : false) ||
+    (schemaAnn ? annBool(schemaAnn.args, "required") === true : false) ||
+    requiredMode === "REQUIRED";
+  if (rule.required !== undefined) {
+    isRequired = rule.required;
+  }
+  return { name: propName, schema, required: isRequired };
+}
+
+/**
+ * 把 @JsonUnwrapped 字段目标类型的字段展平进宿主 properties。
+ * 返回 true 表示已展平(宿主不再产出该嵌套属性);false 表示展平不适用,回退普通字段处理。
+ */
+function unwrapField(
+  owner: ClassInfo,
+  field: FieldInfo,
+  spec: JsonUnwrappedSpec,
+  ctx: ResolveContext,
+  properties: Record<string, JsonSchema>,
+  required: string[],
+  unwrap: UnwrapContext | undefined
+): boolean {
+  const label = `${owner.simpleName}.${field.name}`;
+  const t = parseTypeText(field.typeText);
+  const chain = unwrap?.chain ?? [];
+  const fail = (reason: string): boolean => {
+    ctx.fieldWarnings?.push(`@JsonUnwrapped ${label} ${reason},按普通嵌套字段处理`);
+    return false;
+  };
+  // 数组/集合/Map 不具备可展平的字段集(Jackson 同样只对 bean 属性展平)
+  if (t.dims > 0) {
+    return fail("目标是数组类型,无法展平");
+  }
+  const name = simpleName(t.name);
+  if (COLLECTIONS.has(name) || MAPS.has(name)) {
+    return fail(`目标是容器类型 ${name},无法展平`);
+  }
+  const target = resolveScopedType(ctx.index, t.name, ctx.scope);
+  if (!target || (target.kind !== "class" && target.kind !== "record" && target.kind !== "interface")) {
+    return fail(`目标类型 ${t.name} 不可解析或不是类/record`);
+  }
+  const identity = target.qualifiedName;
+  if (chain.includes(identity)) {
+    const cycle = [...chain, identity].join(" -> ");
+    ctx.fieldWarnings?.push(`@JsonUnwrapped 循环展平:${cycle},已截断该分支`);
+    return true; // 循环处不再重复展开,宿主仍按展平处理(字段已收敛)
+  }
+  const nextUnwrap: UnwrapContext = { chain: [...chain, identity] };
+  // 展平目标的字段在目标自身的作用域与泛型绑定下解析
+  const targetBindings = new Map<string, TypeRef>();
+  target.typeParams.forEach((param, i) => {
+    if (t.args[i]) {
+      targetBindings.set(param, bindTypeArgument(t.args[i], ctx));
+    }
+  });
+  const targetCtx: ResolveContext = { ...ctx, scope: typeScopeOf(target), bindings: targetBindings };
+  // 被展平类型按它自己的 @JsonNaming 输出字段名(Jackson 展平的是目标 bean 的属性名),
+  // 再把 prefix/suffix 叠加在这些名字上。
+  const inner = collectProperties(target, targetCtx, nextUnwrap, beanJsonNaming(target, targetCtx));
+  let added = 0;
+  let skipped = 0;
+  for (const [rawName, schema] of Object.entries(inner.properties)) {
+    const propName = `${spec.prefix}${rawName}${spec.suffix}`;
+    if (properties[propName] !== undefined) {
+      skipped++;
+      ctx.fieldWarnings?.push(
+        `@JsonUnwrapped ${label} 展平字段 ${propName} 与已有字段冲突,保留首个`
+      );
+      continue;
+    }
+    properties[propName] = schema;
+    added++;
+    if (inner.required.includes(rawName) && !required.includes(propName)) {
+      required.push(propName);
+    }
+  }
+  if (skipped && !added) {
+    ctx.fieldWarnings?.push(`@JsonUnwrapped ${label} 展平字段全部因冲突被跳过`);
+  }
+  return true;
+}
+
+/**
+ * 提取一个类型的展平字段集(properties + required),含父类合并。
+ * 与 classSchema 的字段合并同口径,但结果以属性表返回供展平消费。
+ */
+function collectProperties(
+  info: ClassInfo,
+  ctx: ResolveContext,
+  unwrap: UnwrapContext,
+  naming: JsonNamingStyle
+): { properties: Record<string, JsonSchema>; required: string[] } {
+  const fields: FieldInfo[] = info.fields.length ? info.fields : info.recordComponents;
+  const classCtx: ResolveContext = { ...ctx, scope: typeScopeOf(info) };
   const properties: Record<string, JsonSchema> = {};
   const required: string[] = [];
   if (info.superClass) {
     const supRef = parseTypeText(info.superClass);
-    // 与类型解析同口径:作用域内解析优先,源码索引其次,未命中时从依赖 jar 取(框架基类的字段同样要合并)
     const supInfo = resolveScopedType(ctx.index, supRef.name, classCtx.scope);
     if (supInfo && supInfo.kind !== "enum") {
       const supBindings = new Map<string, TypeRef>();
@@ -399,105 +623,17 @@ function classSchemaWithNaming(info: ClassInfo, ctx: ResolveContext, naming: Jso
           supBindings.set(p, bindTypeArgument(supRef.args[i], classCtx));
         }
       });
-      const supSchema = classSchemaWithNaming(supInfo, { ...classCtx, bindings: supBindings }, naming);
-      Object.assign(properties, supSchema.properties ?? {});
-      required.push(...(supSchema.required ?? []));
+      // 命名策略是 bean 级(Jackson 的 @JsonNaming 作用于整个 bean 含继承字段):
+      // 父类字段沿用子类的有效策略,与原先 classSchemaWithNaming 传同一 naming 一致。
+      const sup = collectProperties(supInfo, { ...classCtx, bindings: supBindings }, unwrap, naming);
+      Object.assign(properties, sup.properties);
+      required.push(...sup.required);
     }
   }
-
   for (const field of fields) {
-    // 规则引擎:字段级 .apifox-helper.properties(field.*)
-    const rule = fieldRuleEngine(field, info, classCtx);
-    if (rule.ignored) {
-      continue;
-    }
-    if (findAnn(field.annotations, "JsonIgnore")) {
-      continue;
-    }
-    if (isHidden(field.annotations)) {
-      continue;
-    }
-    // FASTJSON serialize=false 或 GSON 无Expose 视为忽略;@JSONField(name)/@SerializedName 重命名
-    const jsonField = findAnn(field.annotations, "JSONField");
-    if (jsonField) {
-      const serialize = annBool(jsonField.args, "serialize");
-      if (serialize === false) {
-        continue;
-      }
-    }
-    const jsonProp = findAnn(field.annotations, "JsonProperty");
-    const gsonName = findAnn(field.annotations, "SerializedName");
-    const fastName = findAnn(field.annotations, "JSONField");
-    const implicitName = naming === "none" ? field.name : applyJsonNaming(naming, field.name);
-    const propName =
-      rule.fieldName ??
-      ((jsonProp ? annStr(jsonProp.args, "value", "name") : undefined) ??
-        (gsonName ? annStr(gsonName.args, "value", "name") : undefined) ??
-        (fastName ? annStr(fastName.args, "name") : undefined) ??
-        implicitName);
-    let schema = resolveTypeText(field.typeText, classCtx);
-    // field.type 规则:整个替换输出 schema 类型(覆盖 $ref/数组/对象形态),保留 nullable
-    if (rule.typeOverride) {
-      const overridden: JsonSchema = { type: rule.typeOverride.type };
-      if (rule.typeOverride.format) {
-        overridden.format = rule.typeOverride.format;
-      }
-      if (schema.nullable) {
-        overridden.nullable = true;
-      }
-      schema = overridden;
-    }
-    const desc = schemaDescription(field.annotations, field.javadoc?.description);
-    let finalDesc = rule.appendDesc(desc, field, ctx);
-    // 字段级 @Deprecated:javadoc 的 @deprecated 文本原文拼进 description(与注解/规则描述共存)
-    if (field.deprecated) {
-      const depNote = field.javadoc?.deprecated?.trim();
-      const suffix = depNote ? `@deprecated ${depNote}` : "@deprecated";
-      finalDesc = finalDesc ? `${finalDesc}\n${suffix}` : suffix;
-    }
-    if (finalDesc) {
-      schema = withRefSiblings(schema, { description: finalDesc });
-    }
-    if (field.deprecated) {
-      schema = withRefSiblings(schema, { deprecated: true });
-    }
-    const example = schemaExample(field.annotations);
-    if (example) {
-      schema = withRefSiblings(schema, { example });
-    }
-    schema = applyConstraints(field.annotations, schema);
-    properties[propName] = schema;
-
-    // 必填判定:@JsonProperty/@NotNull 家族 + swagger 注解
-    // @ApiModelProperty(required=true)、@Schema(required=true 或 requiredMode=REQUIRED);
-    // requiredMode 实参可能是 RequiredMode.REQUIRED 全限定写法,取最后一段比较
-    const schemaAnn = findAnn(field.annotations, "Schema");
-    const apiProp = findAnn(field.annotations, "ApiModelProperty");
-    const requiredMode = schemaAnn ? annStr(schemaAnn.args, "requiredMode")?.split(".").pop() : undefined;
-    let isRequired =
-      annBool(jsonProp?.args ?? {}, "required") === true ||
-      !!findAnn(field.annotations, "NotNull", "NotBlank", "NotEmpty") ||
-      (apiProp ? annBool(apiProp.args, "required") === true : false) ||
-      (schemaAnn ? annBool(schemaAnn.args, "required") === true : false) ||
-      requiredMode === "REQUIRED";
-    if (rule.required !== undefined) {
-      isRequired = rule.required;
-    }
-    if (isRequired && !required.includes(propName)) {
-      required.push(propName);
-    }
+    collectField(info, field, classCtx, properties, required, unwrap, naming);
   }
-
-  const schema: JsonSchema = {
-    type: "object",
-    title: info.simpleName,
-    description: classDescription(info.annotations, info.javadoc),
-    properties,
-  };
-  if (required.length) {
-    schema.required = required;
-  }
-  return schema;
+  return { properties, required };
 }
 
 const PRIMITIVES: Record<string, JsonSchema> = {
@@ -880,6 +1016,36 @@ interface FieldRuleEngineResult {
   typeOverride?: FieldTypeOverride;
   /** 追加/设置 description 的规则结果 */
   appendDesc: (currentDesc: string | undefined, field: FieldInfo, ctx: ResolveContext) => string | undefined;
+}
+
+/** 字段的 @JsonUnwrapped 声明(enabled/prefix/suffix);enabled=false 视为未声明 */
+interface JsonUnwrappedSpec {
+  prefix: string;
+  suffix: string;
+}
+
+/**
+ * 读字段上的 @JsonUnwrapped:
+ * - enabled=false 显式关闭,按普通嵌套字段处理;
+ * - prefix/suffix 展开为展平字段名的前后缀。
+ */
+function jsonUnwrappedOf(field: FieldInfo): JsonUnwrappedSpec | undefined {
+  const ann = findAnn(field.annotations, "JsonUnwrapped");
+  if (!ann) {
+    return undefined;
+  }
+  if (annBool(ann.args, "enabled") === false) {
+    return undefined;
+  }
+  return {
+    prefix: annStr(ann.args, "prefix") ?? "",
+    suffix: annStr(ann.args, "suffix") ?? "",
+  };
+}
+
+/** 展平中的类型身份链(检测 A 展平 B、B 展平 A 的循环) */
+interface UnwrapContext {
+  chain: string[];
 }
 
 /** field.type/param.type 允许的 schema 类型覆盖值 */
