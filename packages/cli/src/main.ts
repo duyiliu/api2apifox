@@ -13,6 +13,7 @@ import { CliOptions, parseCliArgs } from "./args";
 import { CliError, toCliError } from "./errors";
 import { diagnosticMessages, FailureEnvelope, SuccessEnvelope, writeJson, writeText } from "./output";
 import { buildCliSyncReport, folderOfEndpoint, writeReportAndOpen } from "./report";
+import { runWatch, type WatchResult } from "./watch";
 import {
   checkAuthAndProject,
   checkConfig,
@@ -82,6 +83,27 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
             report
           );
         }
+        break;
+      }
+      case "watch": {
+        if (options.check || options.baseline) {
+          throw new CliError("INVALID_ARGUMENT", "--baseline / --check 仅用于 export 命令", 2);
+        }
+        if (options.watchAction === "sync") {
+          // sync 的必填校验在启动前做一次，避免监听跑起来后每轮都失败
+          validateSyncConfig(resolved, options);
+          // 每轮自动写 Apifox 属于「无人值守的外部写入」：必须显式 -y，不能靠交互确认
+          // （监听起来后没有终端可问），也不接受「跑起来再问」。--dry-run 不写入，放行。
+          if (!options.dryRun && !options.yes) {
+            throw new CliError(
+              "INVALID_ARGUMENT",
+              "watch --command sync 会每轮自动写入 Apifox，需显式 -y/--yes（或先 --dry-run 预检）",
+              2
+            );
+          }
+        }
+        const watchResult = await watchLoop(resolved, options, controller.signal);
+        result = watchResult;
         break;
       }
       case "scan": {
@@ -446,6 +468,89 @@ async function confirmSync(
 }
 
 /**
+ * watch：每轮按 --watch-command 跑一次 export 或 sync（Issue #51）。
+ * 单轮失败只累计 failedRuns，不退出；Ctrl+C 或 --watch-max-runs 正常结束。
+ */
+async function watchLoop(
+  resolved: ResolvedConfigResult,
+  options: CliOptions,
+  signal: AbortSignal
+): Promise<WatchResult & { action: "export" | "sync" }> {
+  const projectRoot = resolved.config.projectRoot;
+  const write = (line: string) => process.stderr.write(`${line}\n`);
+  const scope = scopeType(options);
+  if (options.watchAction === "sync" && (options.deleteUnmatchedResources ?? resolved.config.deleteUnmatchedResources)) {
+    // 删除是破坏性操作，需要「先预览再确认」；watch 每轮无人值守，不能删。
+    write("[watch] 注意：watch 模式不做删除同步，deleteUnmatchedResources 已忽略；需要删除请单独跑一次 sync");
+  }
+  // 全量分析（增量解析属 #9/#47 范畴）；changed 仅用于状态日志，不改变解析范围
+  const run = async (_changed: string[]): Promise<{ ok: boolean; summary: string }> => {
+    try {
+      const analyzed = await analyzeSelected(resolved, options, signal);
+      ensureEndpoints(analyzed, options);
+      if (options.watchAction === "export") {
+        const out = await exportResult(analyzed, resolved, options, signal);
+        return { ok: true, summary: `${analyzed.endpoints.length} 个接口 -> ${String(out.output ?? "stdout")}` };
+      }
+      const synced = await syncProject({
+        config: resolved.config,
+        token: resolved.token ?? "",
+        analyzed,
+        dryRun: options.dryRun,
+        // 无人值守轮次绝不删除；删除必须走一次性 sync 的预览+确认
+        deleteUnmatchedResources: false,
+        scopeType: scope,
+        scopeFilters: scopeFilters(options),
+        signal,
+      });
+      const failed = hasImportFailures(synced);
+      return {
+        ok: !failed,
+        summary: `项目 ${synced.target.projectId}，${synced.scope.endpointCount} 个接口${failed ? "，存在失败项" : ""}`,
+      };
+    } catch (error) {
+      return { ok: false, summary: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
+  const watch = (onChange: (paths: string[]) => void) => {
+    const watcher = fs.watch(projectRoot, { recursive: true }, (_event, filename) => {
+      if (!filename) {
+        return;
+      }
+      onChange([path.resolve(projectRoot, filename.toString())]);
+    });
+    // fs.watch 的错误(如 inotify 句柄耗尽)默认会抛出；监听场景下只报告不中断，
+    // 但必须让人看见，否则「一直没反应」会被误读成没有变更。
+    watcher.on("error", (error) => write(`[watch] 监听出错:${error.message}`));
+    // 注册完成后再宣告监听：调用方(含测试)看到这行就可以安全改文件，不会漏事件
+    write(
+      `[watch] 监听 ${projectRoot}（${options.watchAction}，防抖 ${options.watchDebounceMs}ms，${
+        options.watchMaxRuns > 0 ? `最多 ${options.watchMaxRuns} 轮` : "Ctrl+C 退出"
+      }）`
+    );
+    return { close: () => watcher.close() };
+  };
+  const result = await runWatch(
+    {
+      projectRoot,
+      debounceMs: options.watchDebounceMs,
+      maxRuns: options.watchMaxRuns,
+      include: resolved.config.include,
+      exclude: resolved.config.exclude,
+      run,
+      log: write,
+      signal,
+    },
+    { watch }
+  );
+  write(
+    `[watch] 退出：共 ${result.runs} 轮（成功 ${result.okRuns} / 失败 ${result.failedRuns}），变更文件 ${result.changedFiles} 个`
+  );
+  return { ...result, action: options.watchAction };
+}
+
+/**
  * doctor：逐项体检（只读）。鉴权/项目归属失败不中断其余检查——
  * 用户最需要的是「一次看到所有问题」，而不是修一个再撞下一个。
  */
@@ -591,6 +696,10 @@ function formatTextResult(command: CliOptions["command"], result: unknown, warni
   if (command === "doctor") {
     return `${formatDoctorReport(result as DoctorReport)}${warningText}`;
   }
+  if (command === "watch") {
+    const w = result as WatchResult & { action: "export" | "sync" };
+    return `watch 结束（${w.action}）：共 ${w.runs} 轮，成功 ${w.okRuns}，失败 ${w.failedRuns}，变更文件 ${w.changedFiles} 个${warningText}`;
+  }
   return `${JSON.stringify(result, null, 2)}${warningText}`;
 }
 
@@ -701,6 +810,7 @@ function helpText(command?: CliOptions["command"]): string {
   sync     --dry-run 预检，或真正同步到 Apifox
   config   输出最终配置及其来源（Token 只显示是否已配置）
   doctor   只读体检：配置、令牌、项目归属、依赖发现与干跑扫描
+  watch    监听 Java 源码变更，防抖后自动重新 export / sync
 
 公共参数:
 ${COMMON_HELP}
@@ -811,6 +921,28 @@ ${FILTER_HELP}
 ${HELP_FLAG}
 
 退出码：全部 OK / 仅有 WARN 为 0；存在 FAIL 为 1。`;
+    case "watch":
+      return `api2apifox watch [options]
+
+监听工作区 Java 源码变更，防抖后自动重新执行 export 或 sync。
+
+选项:
+${COMMON_HELP}
+  --command <export|sync>        每轮执行的动作，默认 export（别名 --watch-command）
+  --watch-debounce <ms>          变更合并窗口，默认 800
+  --watch-max-runs <n>           最多执行轮次（0 = 一直监听，默认 0）
+  --project-id <id>              --command sync 时的目标项目
+  --token <token>                --command sync 时的令牌（推荐 API2APIFOX_TOKEN）
+  --dry-run                      --command sync 时只预检，不写入
+  -y, --yes                      --command sync 时每轮自动写入，必须显式传入
+${FILTER_HELP}
+${HELP_FLAG}
+
+${FILTER_NOTE}
+  每轮输出一行状态（含本轮变更文件数与结果）；Ctrl+C 优雅退出并打印统计。
+  每轮都是全量分析（增量解析见 #9/#47），变更文件数只用于状态展示。
+  watch 不执行删除同步：需要 deleteUnmatchedResources 时请单独跑一次 sync。
+  --watch-max-runs 供 CI/测试使用，达到轮次后正常退出。`;
   }
 }
 
@@ -822,3 +954,4 @@ if (require.main === module) {
 
 // 供测试与脚本复用(不影响 CLI 执行语义:主入口仍由 require.main 保护)
 export { buildCliSyncReport, renderReportHtml, syncReportPath } from "./report";
+export { matchesWatchScope, runWatch } from "./watch";
