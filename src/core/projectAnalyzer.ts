@@ -3,9 +3,12 @@ import * as path from "node:path";
 import { HelperProperties, loadPropertiesFiles } from "../config/helperProperties";
 import { parsePomProjectVersion } from "../config/projectVersion";
 import {
+  defaultGradleCacheRoot,
   discoverMavenRepos,
   discoverWorkspaceModuleClassDirs,
+  GradleCoordinate,
   JarClassIndex,
+  parseGradleDependencies,
   parsePomDependencies,
   resolveDependencyJars,
 } from "../java/jarIndex";
@@ -174,7 +177,13 @@ async function buildProjectJarIndex(
         warnings.push(`pom.xml 不可读:${pom}`);
       }
     }
-    const resolved = await resolveDependencyJars(repos, coordinates, { maxJars: config.maxDependencyJars });
+    // Gradle 通道(#41):解析 build.gradle(.kts) 坐标 + 定位 ~/.gradle 缓存 jar
+    const gradleCacheRoot = defaultGradleCacheRoot();
+    const gradleCoords = gradleCacheRoot ? await collectGradleCoordinates(config.projectRoot, signal, warnings) : [];
+    const resolved = await resolveDependencyJars(repos, coordinates, {
+      maxJars: config.maxDependencyJars,
+      ...(gradleCacheRoot && gradleCoords.length ? { gradleCacheRoot, gradleCoords } : {}),
+    });
     jars.push(...resolved.jars);
     warnings.push(...resolved.warnings);
   }
@@ -207,6 +216,43 @@ async function buildProjectJarIndex(
   }
   const index = JarClassIndex.build(unique, classDirs);
   return index.size ? { index, warnings } : { warnings: [...warnings, ...index.warnings] };
+}
+
+/** 收集工作区 Gradle 构建脚本里的依赖坐标(Issue #41);解析告警并入 warnings */
+async function collectGradleCoordinates(
+  projectRoot: string,
+  signal: AbortSignal | undefined,
+  warnings: string[]
+): Promise<GradleCoordinate[]> {
+  const scripts = await findProjectFiles(
+    projectRoot,
+    "**/{build.gradle,build.gradle.kts}",
+    ["**/build/**", "**/.*/**", "**/node_modules/**"],
+    200,
+    signal
+  );
+  const coords: GradleCoordinate[] = [];
+  const seen = new Set<string>();
+  for (const script of scripts) {
+    throwIfAborted(signal);
+    let text: string;
+    try {
+      text = await fs.promises.readFile(script, "utf8");
+    } catch {
+      warnings.push(`Gradle 构建脚本不可读:${script}`);
+      continue;
+    }
+    const parsed = parseGradleDependencies(text);
+    warnings.push(...parsed.warnings);
+    for (const c of parsed.coords) {
+      const key = `${c.groupId}:${c.artifactId}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        coords.push(c);
+      }
+    }
+  }
+  return coords;
 }
 
 function normalizeFiles(files: string[], projectRoot: string): Set<string> {
