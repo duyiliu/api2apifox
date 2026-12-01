@@ -70,18 +70,20 @@ interface ProjectQuickPickItem extends vscode.QuickPickItem {
  *  - 步骤 1/2: 选择团队 (支持右上角刷新、输入搜索)
  *  - 步骤 2/2: 选择项目 (支持左上角返回上级重新选团队、右上角刷新)
  */
-export async function selectProject(client: ApifoxClient): Promise<boolean> {
+export async function selectProject(client: ApifoxClient, scopeFolder?: vscode.WorkspaceFolder): Promise<boolean> {
   const refreshButton: vscode.QuickInputButton = {
     iconPath: new vscode.ThemeIcon("refresh"),
     tooltip: "刷新列表",
   };
+  // 多根工作区按文件夹绑定时在向导标题里点明目标,避免绑错
+  const scopeHint = scopeFolder ? ` → ${scopeFolder.name}` : "";
 
   let cachedTeams: ApifoxTeam[] | undefined;
 
   const pickTeam = (preselectedTeamId?: number): Promise<ApifoxTeam | undefined> => {
     return new Promise<ApifoxTeam | undefined>((resolve) => {
       const qp = vscode.window.createQuickPick<TeamQuickPickItem>();
-      qp.title = "选择 Apifox 项目 (1/2: 选择团队)";
+      qp.title = `选择 Apifox 项目 (1/2: 选择团队)${scopeHint}`;
       qp.placeholder = "请选择所属团队 (支持输入过滤)";
       qp.step = 1;
       qp.totalSteps = 2;
@@ -155,7 +157,7 @@ export async function selectProject(client: ApifoxClient): Promise<boolean> {
   ): Promise<{ action: "selected" | "back" | "cancel"; project?: ApifoxProject }> => {
     return new Promise((resolve) => {
       const qp = vscode.window.createQuickPick<ProjectQuickPickItem>();
-      qp.title = `选择 Apifox 项目 (2/2: ${team.name})`;
+      qp.title = `选择 Apifox 项目 (2/2: ${team.name})${scopeHint}`;
       qp.placeholder = `请选择「${team.name}」下的项目 (支持输入过滤)`;
       qp.step = 2;
       qp.totalSteps = 2;
@@ -244,9 +246,9 @@ export async function selectProject(client: ApifoxClient): Promise<boolean> {
       return false; // 用户在第二步取消
     }
     if (result.action === "selected" && result.project) {
-      await saveProjectId(result.project.id, result.project.name, currentTeam.name);
+      await saveProjectId(result.project.id, result.project.name, currentTeam.name, scopeFolder);
       vscode.window.showInformationMessage(
-        `已选择 Apifox 项目「${result.project.name}」(ID: ${result.project.id} · 所属团队: ${currentTeam.name})`
+        `已选择 Apifox 项目「${result.project.name}」(ID: ${result.project.id} · 所属团队: ${currentTeam.name}${scopeFolder ? ` · 绑定到文件夹 ${scopeFolder.name}` : ""})`
       );
       return true;
     }

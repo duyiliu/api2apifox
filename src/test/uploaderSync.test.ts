@@ -126,6 +126,57 @@ test("tree refresh retains user expansion state", async () => {
  assert.equal(tree.getTreeItem(folder).collapsibleState, 2); assert.equal(count, 2);
 });
 
+test("multi-root tree groups endpoints by folder with per-folder binding", async () => {
+ const endpoints = [
+   {method: "GET", path: "/x", fsPath: "/srv/a/C.java", controller: "C", operationId: "x", tag: "C"},
+   {method: "POST", path: "/y", fsPath: "/srv/b/D.java", controller: "D", operationId: "y", tag: "D"},
+ ];
+ const state = {get: (_k: string, fallback: unknown) => fallback, update: async () => {}};
+ const settingsByRoot: Record<string, any> = {
+   "/srv/a": {projectId: 11, projectName: "A项目", teamName: "T1"},
+   "/srv/b": {projectId: 0, projectName: "", teamName: ""},
+ };
+ const tree = new ApiTreeProvider(
+   async () => ({endpoints: endpoints as any}),
+   () => "group",
+   state,
+   (e: any) => e.fsPath.startsWith("/srv/a") ? "/srv/a" : e.fsPath.startsWith("/srv/b") ? "/srv/b" : "",
+   (root: string) => settingsByRoot[root]
+ );
+ await tree.refresh();
+ const groups = tree.getChildren().filter((n: any) => n.kind === "projectGroup");
+ assert.equal(groups.length, 2);
+ assert.equal(groups[0].rootKey, "/srv/a"); assert.equal(groups[0].projectName, "A项目");
+ assert.equal(groups[1].projectId, 0); // 未绑定文件夹走警告态展示
+ // 勾选键含文件夹根:不同文件夹下同 path 接口互不影响
+ tree.setChecked(endpoints[0] as any, true);
+ const checked = tree.getCheckedEndpoints();
+ assert.equal(checked.length, 1); assert.equal(checked[0].fsPath, "/srv/a/C.java");
+ // 组 children 是目录节点,目录再展开为接口
+ const folderNodes = tree.getChildren(groups[0] as any);
+ assert.equal(folderNodes[0].kind, "folder"); assert.equal(folderNodes[0].rootKey, "/srv/a");
+ assert.equal(tree.getChildren(folderNodes[0] as any)[0].kind, "endpoint");
+});
+
+test("multi-root same method+path in different folders check independently", async () => {
+ const endpoints = [
+   {method: "GET", path: "/x", fsPath: "/srv/a/C.java", controller: "C", operationId: "x", tag: "C"},
+   {method: "GET", path: "/x", fsPath: "/srv/b/D.java", controller: "D", operationId: "x", tag: "D"},
+ ];
+ const state = {get: (_k: string, fallback: unknown) => fallback, update: async () => {}};
+ const tree = new ApiTreeProvider(
+   async () => ({endpoints: endpoints as any}),
+   () => "group",
+   state,
+   (e: any) => e.fsPath.startsWith("/srv/a") ? "/srv/a" : "/srv/b"
+ );
+ await tree.refresh();
+ tree.setChecked(endpoints[0] as any, true);
+ const checked = tree.getCheckedEndpoints();
+ assert.equal(checked.length, 1, "同 method+path 分属不同文件夹时勾选互不串扰");
+ assert.equal(checked[0].fsPath, "/srv/a/C.java");
+});
+
 test("project refresh failure returns to teams and allows cancellation", async () => {
  let calls = 0; messages = []; actions = ["accept", "refresh", "cancel"];
  const result = await selectProject({listTeams: async () => [team], listTeamProjects: async () => { if (++calls === 2) throw new Error("project refresh failed"); return [project]; }});

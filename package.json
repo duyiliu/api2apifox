@@ -126,6 +126,12 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "apifoxHelper.syncProjectGroupApis",
+        "title": "api2apifox: 同步此项目文件夹全部接口到 Apifox",
+        "icon": "$(cloud-upload)",
+        "enablement": "!apifoxHelper.syncing"
+      },
+      {
         "command": "apifoxHelper.syncFolderApis",
         "title": "api2apifox: 同步此目录全部接口到 Apifox",
         "icon": "$(cloud-upload)",
@@ -250,6 +256,26 @@
       ],
       "view/item/context": [
         {
+          "command": "apifoxHelper.syncProjectGroupApis",
+          "group": "inline",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.syncProjectGroupApis",
+          "group": "1_sync@1",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.selectProject",
+          "group": "1_sync@2",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.openSettingsPanel",
+          "group": "1_sync@3",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
           "command": "apifoxHelper.clearFilter",
           "group": "inline",
           "when": "view == apifoxHelper.apiTree && viewItem == filterBar"
@@ -362,18 +388,21 @@
         },
         "apifoxHelper.projectId": {
           "type": "number",
+          "scope": "resource",
           "default": 0,
-          "description": "Apifox 项目 ID(可用命令「选择 Apifox 项目」自动获取)。项目设置页可查看。"
+          "description": "Apifox 项目 ID(可用命令「选择 Apifox 项目」自动获取)。多根工作区可在文件夹级覆盖,按文件夹绑定不同项目。"
         },
         "apifoxHelper.projectName": {
           "type": "string",
+          "scope": "resource",
           "default": "",
-          "description": "当前选择绑定的 Apifox 项目名称(选择项目时自动记录)。"
+          "description": "当前选择绑定的 Apifox 项目名称(选择项目时自动记录)。多根工作区可随文件夹级 projectId 分别记录。"
         },
         "apifoxHelper.teamName": {
           "type": "string",
+          "scope": "resource",
           "default": "",
-          "description": "当前选择绑定的 Apifox 项目所属团队名称(选择项目时自动记录)。"
+          "description": "当前选择绑定的 Apifox 项目所属团队名称(选择项目时自动记录)。多根工作区可随文件夹级 projectId 分别记录。"
         },
         "apifoxHelper.apiBaseUrl": {
           "type": "string",
