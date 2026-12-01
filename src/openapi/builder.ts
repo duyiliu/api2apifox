@@ -168,7 +168,12 @@ function buildOperation(
   // 控制器自身的类作用域:接口签名中的简单名同样要优先命中 Controller 的成员类型
   // (继承自父类/接口的方法按方法声明处类型的作用域解析)
   const epScope = typeScopeOf(ctx.index.types.get(ep.declaringType ?? ep.controller));
-  const opCtx: ResolveContext = epScope ? { ...ctx, scope: epScope } : ctx;
+  // 参数级规则按接口方法声明所在文件判定模块作用域(#17);无 scope 时也要带上 sourceFsPath
+  const opCtx: ResolveContext = {
+    ...ctx,
+    ...(epScope ? { scope: epScope } : {}),
+    sourceFsPath: ep.fsPath,
+  };
   const op: Record<string, unknown> = {
     tags: [ep.tag],
     summary: ep.summary,

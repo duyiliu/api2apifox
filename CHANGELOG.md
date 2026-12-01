@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `.apifox-helper.properties` 规则按模块目录隔离（#17）：规则文件所在目录即作用域，只有该目录下的源码才应用其规则（项目根规则对所有源码生效），同 key 命中时模块规则覆盖根规则；`properties.additional` 链式规则继承主文件目录；依赖 jar 等源码之外的类型只应用项目根规则。修复多模块仓库中 A 模块的目录/忽略/字段规则串到 B 模块造成的静默文档污染；单模块项目产物零差异
 - Jackson `@JsonUnwrapped` 展平（#45）：注解字段不再生成嵌套 `$ref`，目标类型的字段（含 Bean Validation 约束、description、required）直接提升进父模型；支持 `prefix`/`suffix` 展平改名与递归展平，`enabled=false` 回退普通嵌套字段；展平字段与已有字段撞名时保留首个并告警，循环展平（A 展平 B、B 展平 A）有界截断并告警；被展平类型不再产出独立数据模型，未使用该注解的项目产物零差异
 - `api2apifox doctor` 只读体检（#48）：逐项检查配置可读性、令牌鉴权（`GET /v1/teams`）、`projectId` 归属（不在时列出可见项目）、本地 Maven 仓库与依赖告警、干跑扫描计数，输出 `OK`/`WARN`/`FAIL` 与修复建议；只发 GET，绝不调用 `import-openapi`，不回显 token 明文。全部通过或仅有 WARN 退出码 0；存在 FAIL 退出码 1、失败信封 `error.code = DOCTOR_CHECKS_FAILED`，逐项结果在 `error.details.checks[]`
 - 按业务模块/Tag 收敛 sync 范围（#61）：CLI 新增 `--tag <名称>` 与 `--path-prefix <前缀>`（`scan`/`export`/`sync` 通用，可重复，与 `--file`/`--endpoint` 组合时取交集）。`--tag` 命中接口归属 Tag（`@Api(tags)`/`@Tag(name)`）或 `x-apifox-folder` 目录名（配置 `rootFolderName` 时完整目录名与末段名都命中）；`--path-prefix` 按 `/` 段边界匹配 OpenAPI path。`result.scope` 返回实际范围（`type` 新增 `tag`/`path`，多筛选组合为 `selection`，`filters[]` 记录生效筛选），`scan` 与 `sync --dry-run` 的 `scope.endpointCount` 口径一致；定向 `sync` 只发送该范围的接口及其引用模型，不再出现全量未变化计数。同步报告（CLI HTML 与扩展结果面板）把 `ignored` 呈现为「未变化」，本次无变化时主标题显示「本次无变更」；数据载荷与汇总行仍保留原始 `ignored` 计数（汇总行新增同值别名 `unchanged`），兼容已有解析方

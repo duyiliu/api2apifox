@@ -33,6 +33,11 @@ export interface ClassInfo {
    * 顶层类型为 undefined。用于按 Java 作用域解析字段类型(schemaResolver 的 ResolveContext.scope)。
    */
   enclosing?: string[];
+  /**
+   * 声明所在源文件(绝对路径,/ 分隔);依赖 jar 解析出的类型为 undefined。
+   * 用于按模块目录过滤 .apifox-helper.properties 规则(Issue #17)。
+   */
+  fsPath?: string;
   kind: TypeKind;
   /** 泛型形参名列表,如 ["T","R"] */
   typeParams: string[];

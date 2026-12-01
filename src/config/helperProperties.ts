@@ -22,6 +22,12 @@ export interface HelperPropEntry {
   file: string;
   /** 行号(诊断用) */
   line: number;
+  /**
+   * 规则作用域目录:规则文件所在目录(properties.additional 继承主文件目录)。
+   * 只有位于该目录下的源码才会应用这条规则,避免 A 模块的目录/忽略/字段规则串到 B 模块。
+   * 缺省(老调用方)表示全局生效,与历史行为一致。
+   */
+  baseDir?: string;
 }
 
 export interface HelperProperties {
@@ -32,6 +38,11 @@ export interface HelperProperties {
   files: string[];
   /** 参与加载的文件(含不可读的 properties.additional 引用),用于会话缓存失效判断 */
   watchedFiles?: string[];
+  /**
+   * 项目根目录(规则作用域判定用)。源码之外的类型(依赖 jar)只应用该目录下的规则。
+   * 缺省时取所有规则文件里最浅的一层作为根。
+   */
+  rootDir?: string;
 }
 
 const BACKTICK = "```";
@@ -165,6 +176,8 @@ export function loadPropertiesFiles(
   const visited = new Set<string>();
   const watched = new Set<string>();
   const loaded: string[] = [];
+  /** additional 引用文件 -> 其应继承的作用域目录(主文件所在目录) */
+  const additionalBase = new Map<string, string>();
 
   const queue = [...files];
   while (queue.length) {
@@ -184,20 +197,67 @@ export function loadPropertiesFiles(
     }
     loaded.push(cur.path);
     const r = parseProperties(cur.content, cur.path);
-    entries.push(...r.entries);
+    // 作用域目录:properties.additional 继承主文件目录(否则链式引入的规则会被当成 additional 自己所在的更深目录)。
+    const baseDir = additionalBase.get(cur.path) ?? normalizePath(dirOf(cur.path));
+    entries.push(...r.entries.map((entry) => ({ ...entry, baseDir })));
     warnings.push(...r.warnings);
     // properties.additional:路径相对当前文件目录
     for (const e of r.entries) {
       if (e.key === "properties.additional") {
         const p = resolveAdditionalPath(cur.path, e.value);
         if (p && !visited.has(p)) {
+          additionalBase.set(p, baseDir);
           queue.push({ path: p, content: "" });
         }
       }
     }
   }
 
-  return { entries, warnings, files: loaded, watchedFiles: [...watched] };
+  const rootDir = shallowestDir(loaded);
+  return { entries, warnings, files: loaded, watchedFiles: [...watched], ...(rootDir ? { rootDir } : {}) };
+}
+
+/** 取所有已加载规则文件的最浅目录作为项目根(用于「源码之外的类型只应用根规则」) */
+function shallowestDir(files: string[]): string | undefined {
+  let best: string | undefined;
+  for (const file of files) {
+    const dir = normalizePath(dirOf(file));
+    if (best === undefined || dir.split("/").length < best.split("/").length) {
+      best = dir;
+    }
+  }
+  return best;
+}
+
+/**
+ * 选出对某个源码文件生效的规则条目(Issue #17):
+ *  - 无 baseDir 的条目(老调用方/测试构造)全局生效;
+ *  - 有 baseDir 的条目只在源码文件位于该目录下时生效;
+ *  - 同一 key+cond 命中多条时,按 baseDir 由浅到深覆盖(模块规则覆盖项目根规则)。
+ * 返回顺序保持「浅 -> 深」,调用方按既有「后写覆盖先写」语义即可得到模块优先。
+ */
+export function entriesForFile(props: HelperProperties, fsPath: string | undefined): HelperPropEntry[] {
+  const normalized = fsPath ? normalizePath(fsPath) : undefined;
+  if (!normalized) {
+    // 无源码路径(如依赖 jar 解析):只应用项目根规则,模块规则不串用
+    const root = props.rootDir;
+    return props.entries.filter((e) => !e.baseDir || !root || e.baseDir === root);
+  }
+  return props.entries
+    .filter((e) => !e.baseDir || isUnder(normalized, e.baseDir))
+    .sort((a, b) => depthOf(a.baseDir) - depthOf(b.baseDir));
+}
+
+function depthOf(dir: string | undefined): number {
+  return dir ? dir.split("/").length : 0;
+}
+
+/** child 是否位于 dir 之下(dir 为项目根时也包含根目录自身的文件) */
+function isUnder(child: string, dir: string): boolean {
+  if (!dir) {
+    return true;
+  }
+  return child === dir || child.startsWith(`${dir.replace(/\/+$/, "")}/`);
 }
 
 /** 路径像真实文件(非调用方为占位构造的空串路径)才尝试读取 */

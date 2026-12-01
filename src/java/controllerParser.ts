@@ -2,7 +2,7 @@ import { collectAnnotations, parseArgsText } from "./annotation";
 import { CstNode, childAll, childNode, findAll, isCstNode, nodeJavadoc, nodeText, tokenImage, typeNameOf } from "./cst";
 import { parseJavadoc } from "./javadoc";
 import { parseTypeText, simpleName } from "./typeText";
-import { HelperProperties } from "../config/helperProperties";
+import { entriesForFile, HelperProperties } from "../config/helperProperties";
 import { evalCondition, evalRuleValue, RuleContext } from "./ruleEval";
 import { normalizeStatus } from "./httpStatus";
 import { adviceMatchesController, collectExceptionAdvices, ExceptionAdvice } from "./exceptionAdvice";
@@ -158,14 +158,16 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
       let typeIgnored = false;
 
       // .apifox-helper.properties 类级规则(ignore / folder.name)
-      if (rules) {
+      // 按模块目录隔离(#17):只应用对当前 Controller 源文件生效的条目
+      const classEntries = rules ? entriesForFile(rules, pf.fsPath) : [];
+      if (classEntries.length) {
         const classCtx: RuleContext = {
           annotations: typeAnnotations,
           javadocRaw: nodeJavadoc(site.carrier),
           subject: `类 ${typeName}`,
         };
         // ignore:命中则整类跳过
-        for (const e of rules.entries) {
+        for (const e of classEntries) {
           if (e.key !== "ignore") {
             continue;
           }
@@ -189,7 +191,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
         }
         // 类级 folder.name(官方文档 folder.name 以 method 为目标;此处兼容“整类统一目录”的常见用法,
         // 值支持字面量/@注解#attr/#tag。方法级 folder.name(见方法处理)优先级更高,会覆盖此值)
-        for (const e of rules.entries) {
+        for (const e of classEntries) {
           if (e.key !== "folder.name" || typeIgnored) {
             continue;
           }
@@ -255,7 +257,9 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
         let ruleSummary: string | undefined;
         let ruleDescAppend: string | undefined;
         let ruleFolder: string | undefined;
-        if (rules && !methodIgnored) {
+        // 方法级规则同样按模块目录隔离(#17):按方法声明所在文件取生效条目
+        const methodEntries = rules && !methodIgnored ? entriesForFile(rules, hit.site.pf.fsPath) : [];
+        if (methodEntries.length) {
           const methodRawJavadoc = nodeJavadoc(wrapper);
           const mctx: RuleContext = {
             annotations: methodAnnotations,
@@ -264,7 +268,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
             extraAnnotations: typeAnnotations,
           };
           const warn = (m: string) => ruleWarnings.push(m);
-          for (const e of rules.entries) {
+          for (const e of methodEntries) {
             if (e.key !== "ignore") {
               continue;
             }
@@ -287,7 +291,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
           }
           // folder.name(方法级,优先于类级 folder.name)
           if (!methodIgnored) {
-            for (const e of rules.entries) {
+            for (const e of methodEntries) {
               if (e.key !== "folder.name") {
                 continue;
               }
@@ -309,7 +313,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
               }
             }
             // api.name
-            for (const e of rules.entries) {
+            for (const e of methodEntries) {
               if (e.key !== "api.name") {
                 continue;
               }
@@ -332,7 +336,7 @@ export function parseControllers(files: ParsedFile[], rules?: HelperProperties, 
             }
             // method.description(追加,官方语义“额外注释”)
             const appends: string[] = [];
-            for (const e of rules.entries) {
+            for (const e of methodEntries) {
               if (e.key !== "method.description" && e.key !== "method.doc") {
                 continue;
               }
