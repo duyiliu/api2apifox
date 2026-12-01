@@ -123,6 +123,109 @@ async function withMock<T>(fn: (baseUrl: string, captured: Captured[]) => Promis
   }
 }
 
+/** 与 withMock 同形,但导入响应可控:模拟部分失败(errors 非空 / *Failed 计数) */
+async function withMockImport<T>(
+  respondImport: (callIndex: number) => string,
+  fn: (baseUrl: string, captured: Captured[]) => Promise<T>
+): Promise<T> {
+  const captured: Captured[] = [];
+  let importCalls = 0;
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      captured.push({ url: (req.url ?? "").split("?")[0], body: JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") });
+      res.writeHead(200, { "content-type": "application/json" });
+      if ((req.url ?? "").endsWith("/export-openapi")) {
+        res.end(JSON.stringify({ openapi: "3.0.0", info: { title: "r", version: "1" }, paths: {}, components: {} }));
+        return;
+      }
+      importCalls += 1;
+      res.end(respondImport(importCalls));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    return await fn(`http://127.0.0.1:${port}`, captured);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+/** 基线里 /a、/b 已同步过的场景;/a 在源码里变更(等待重传) */
+function seededStoreWithDirtyA(): { store: ReturnType<typeof memStore>; modified: ProjectAnalysisResult; digestBefore: string } {
+  const store = memStore();
+  store.save(
+    updateBaseline(undefined, {
+      projectId: 42,
+      scopeKey: "workspace",
+      spec: analyzed().spec,
+      endpoints: analyzed().endpoints,
+    })
+  );
+  const digestBefore = store.data!.projects["42"]["workspace"].operations[operationKey("GET", "/a")].digest;
+  const modified = analyzed();
+  (modified.spec.paths["/a"] as Record<string, unknown>).get = { operationId: "GET_/a", summary: "v2" };
+  return { store, modified, digestBefore };
+}
+
+test("sync:导入返回 errors 非空时不回写基线;下一次增量同步仍重传这些接口", async () => {
+  const { store, modified, digestBefore } = seededStoreWithDirtyA();
+  // 第一次导入部分失败(errors 非空),第二次成功
+  const respond = (call: number) =>
+    call === 1
+      ? JSON.stringify({ counters: { endpointCreated: 1 }, errors: [{ message: "部分接口导入失败", code: "E1" }] })
+      : JSON.stringify({ counters: { endpointUpdated: 1 }, errors: [] });
+  await withMockImport(respond, async (baseUrl, captured) => {
+    const cfg = config({ apiBaseUrl: baseUrl });
+    await syncProject({
+      config: cfg,
+      token: "t",
+      analyzed: modified,
+      incrementalOnly: true,
+      baselineStore: store,
+      baselineScopeKey: "workspace",
+    });
+    const digestAfter = store.data!.projects["42"]["workspace"].operations[operationKey("GET", "/a")].digest;
+    assert.equal(digestAfter, digestBefore, "部分失败时基线不得更新,否则半失败状态被记成已同步");
+
+    // 正向衔接:基线未动 → /a 仍判为已变更 → 下一次增量同步必须重传(而不是零变化早退)
+    const importsBefore = captured.filter((c) => c.url.endsWith("/import-openapi")).length;
+    await syncProject({
+      config: cfg,
+      token: "t",
+      analyzed: modified,
+      incrementalOnly: true,
+      baselineStore: store,
+      baselineScopeKey: "workspace",
+    });
+    const imports = captured.filter((c) => c.url.endsWith("/import-openapi"));
+    assert.equal(imports.length, importsBefore + 1, "失败的接口必须出现在下一次增量导入包里");
+    const input = JSON.parse(imports[imports.length - 1].body.input as string) as { paths: Record<string, unknown> };
+    assert.deepEqual(Object.keys(input.paths), ["/a"], "重传的正是上次失败的变更接口");
+  });
+});
+
+test("sync:计数含 endpointFailed 时不回写基线(无 errors 也算部分失败)", async () => {
+  const { store, modified, digestBefore } = seededStoreWithDirtyA();
+  await withMockImport(
+    () => JSON.stringify({ counters: { endpointCreated: 1, endpointFailed: 1 }, errors: [] }),
+    async (baseUrl) => {
+      await syncProject({
+        config: config({ apiBaseUrl: baseUrl }),
+        token: "t",
+        analyzed: modified,
+        incrementalOnly: true,
+        baselineStore: store,
+        baselineScopeKey: "workspace",
+      });
+      const digestAfter = store.data!.projects["42"]["workspace"].operations[operationKey("GET", "/a")].digest;
+      assert.equal(digestAfter, digestBefore, "*Failed 计数大于 0 时基线不得更新");
+    }
+  );
+});
+
 test("sync dry-run:启用基线时结果附四类差异清单(首次同步全为新增)", async () => {
   const store = memStore();
   const result = await syncProject({

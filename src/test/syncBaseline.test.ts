@@ -245,3 +245,30 @@ test("endpointBaselineStatus:新增/已变更/未变化/无基线分类正确", 
   assert.equal(endpointBaselineStatus(ep("GET", "/a"), unchanged), "unchanged");
   assert.equal(endpointBaselineStatus(ep("GET", "/c"), unchanged), "added");
 });
+
+/* ---------------- Q-17:两个入口共享同一编排(结构性断言) ---------------- */
+
+test("编排收敛:CLI syncService 与扩展 uploader 都调用共享的 planBaselineSync/writeBackBaseline", () => {
+  // 增量编排只在 syncBaseline.ts 实现一份;两个入口任何一处回退回自实现(复制 diffBaseline
+  // 裁剪循环或 importClean 守卫)都会在这里变红——这是防止两份编排悄悄分叉的结构性保险。
+  const compiled = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+  for (const entry of ["core/syncService.js", "apifox/uploader.js"]) {
+    const source = compiled(entry);
+    assert.ok(
+      source.includes("planBaselineSync") && source.includes("writeBackBaseline"),
+      `${entry} 必须走共享编排(syncBaseline.ts),不得自行实现增量裁剪/回写`
+    );
+    assert.equal(
+      source.includes("/Failed$/i"),
+      false,
+      `${entry} 不得保留自己的 importClean 守卫副本(口径统一在 syncBaseline.importIsClean)`
+    );
+    for (const copy of ["specForEndpoints", "diffBaseline", "updateBaseline"]) {
+      assert.equal(
+        new RegExp(`\\b${copy}\\s*\\(`).test(source),
+        false,
+        `${entry} 不得保留自己的 ${copy} 编排副本(裁剪/差异/回写统一在 syncBaseline.ts 内部完成)`
+      );
+    }
+  }
+});

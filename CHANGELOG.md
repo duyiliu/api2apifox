@@ -9,6 +9,7 @@
 - 跨运行解析缓存（#47）：CLI/Skill 的源码 CST 与依赖 jar 类信息缓存到磁盘，冷启动的 `scan`/`export`/`sync` 重复调用跳过未变文件的 java-parser 解析与已解析过的 .class 字节码解析。源码条目按内容哈希寻址（内容不变必然命中、修改必失效，绝无陈旧命中）；jar 条目按「jar 路径 + mtime + size」指纹寻址（同路径替换内容整包弃置重建）；解析失败的文件同样缓存失败记录，避免每轮重复失败解析。默认目录在 `os.tmpdir()/api2apifox-cache/` 下按项目根隔离；`--cache-dir`（配置键 `cacheDir`）可固定目录跨 CI 流水线复用（放项目内请加入 `.gitignore`），`--no-cache`（`cacheEnabled: false`）完全关闭。缓存文件损坏/格式版本不符时静默删除重建，绝不报错、绝不使用脏数据；缓存命中产物与全量解析逐字节一致（21 个样例文件的 spec/endpoints/warnings 全量比对测试固定）。实测 300 个源文件的项目：重复冷启动扫描从 ~1.1s 降到 ~0.67s；扩展端走进程内 `AnalyzeCache`，本缓存只接 CLI/Skill 冷启动链路
 
 ### Fixed
+- 增量同步编排收敛为单一实现（Q-17）：CLI `syncProject` 与扩展 `syncToApifox` 此前各写一份相同的「baselineEnabled 判定 → diffBaseline → dirty 裁剪 → 零变化早退 → importClean 守卫 → updateBaseline 回写」编排，必须手工保持同步；现收敛为 `syncBaseline.ts` 的 `planBaselineSync`/`writeBackBaseline`/`importIsClean` 共享实现，两个入口只传各自的项目目标/范围参数，行为逐点不变；并有结构性断言防止任何一端回退回自实现
 - jar 磁盘缓存写入合并与淘汰（Q-14）：此前每解析出一条 `.class` 条目即把该 jar 的全部缓存记录 gzip 重写一遍，K 个条目的冷跑累计 I/O 为 O(K²)；改为条目结果先合并进内存写缓冲、在 `dispose()`/`flush()` 按 jar 批量落盘一次（300 条目 jar 实测 300 次/~461KB 降到 1 次/~2.9KB），负缓存语义不变。jar 缓存目录此前无淘汰，jar 换内容（SNAPSHOT、版本升级）后旧指纹文件永久累积，现与 parse 缓存同口径——文件数超 2000 按 mtime 淘汰到 1500，首次写时触发一次
 - 缓存文件与目录权限收紧（Q-15）：此前缓存文件沿用默认 umask（实测 `-rw-rw-r--`），而 slim CST 可重建几乎全部源码 token，多用户机器上暴露项目源码级信息；现缓存目录 `0700`、文件 `0600`（POSIX），parse 与 jar 两类缓存同口径
 

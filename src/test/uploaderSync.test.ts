@@ -299,6 +299,51 @@ test("uploader:导入有失败项时不回写基线", async () => {
  assert.equal(store.data, undefined, "失败项存在时不能把半失败状态记成已同步");
 });
 
+test("uploader:导入返回 errors 非空时不回写基线;下一次增量同步仍重传这些接口", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ store.save(updateBaseline(undefined, {projectId: 10, scopeKey: "workspace", spec: analyzed.spec, endpoints: analyzed.endpoints}));
+ // /a 变更 → 增量导入包只含 /a
+ const modified = baselineAnalyzed();
+ (modified.spec.paths as any)["/a"].get = {operationId: "GET_/a", summary: "v2"};
+ const digestBefore = (store.data as any).projects["10"]["workspace"].operations["GET /a"].digest;
+
+ // 第一次导入部分失败(errors 非空),第二次成功
+ let calls = 0;
+ const specsSent: string[] = [];
+ const client = {retryEvents: [], importOpenapi: async (_id: unknown, spec: unknown) => {
+   specsSent.push(spec as string);
+   return ++calls === 1
+     ? {counters: {endpointCreated: 1}, errors: [{message: "部分接口导入失败", code: "E1"}]}
+     : {counters: {endpointUpdated: 1}, errors: []};
+ }};
+ const options = {baselineStore: store as never, baselineScopeKey: "workspace", incrementalOnly: true};
+ await syncToApifox(client, baselineSettings(), modified, options as never);
+ const digestAfter = (store.data as any).projects["10"]["workspace"].operations["GET /a"].digest;
+ assert.equal(digestAfter, digestBefore, "errors 非空时基线不得更新,否则半失败状态被记成已同步");
+
+ // 正向衔接:基线未动 → /a 仍判为已变更 → 下一次增量同步必须重传(而不是零变化早退)
+ const second = await syncToApifox(client, baselineSettings(), modified, options as never);
+ assert.equal(specsSent.length, 2, "失败的接口必须出现在下一次增量导入包里");
+ assert.deepEqual(Object.keys(JSON.parse(specsSent[1]).paths), ["/a"], "重传的正是上次失败的变更接口");
+ assert.equal(second.uploadedCount, 1);
+});
+
+test("uploader:计数含 *Failed 时不回写基线(无 errors 也算部分失败)", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ store.save(updateBaseline(undefined, {projectId: 10, scopeKey: "workspace", spec: analyzed.spec, endpoints: analyzed.endpoints}));
+ const modified = baselineAnalyzed();
+ (modified.spec.paths as any)["/a"].get = {operationId: "GET_/a", summary: "v2"};
+ const digestBefore = (store.data as any).projects["10"]["workspace"].operations["GET /a"].digest;
+ const client = {retryEvents: [], importOpenapi: async () => ({counters: {endpointCreated: 1, endpointFailed: 1}, errors: []})};
+ await syncToApifox(client, baselineSettings(), modified, {
+   baselineStore: store as never, baselineScopeKey: "workspace", incrementalOnly: true,
+ });
+ const digestAfter = (store.data as any).projects["10"]["workspace"].operations["GET /a"].digest;
+ assert.equal(digestAfter, digestBefore, "*Failed 计数大于 0 时基线不得更新");
+});
+
 test("uploader:不同 projectId 的基线互不污染(切项目相当于重置)", async () => {
  const store = memBaselineStore();
  const analyzed = baselineAnalyzed();
