@@ -129,7 +129,7 @@ node "<skill-dir>/scripts/api2apifox.mjs" export --project . --baseline openapi.
   "schemaVersion": 1,
   "ok": true,
   "command": "scan",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "durationMs": 1234,
   "result": { "...": "命令特定的字段" },
   "warnings": ["FILE_READ_FAILED: Java 文件读取失败:..."]

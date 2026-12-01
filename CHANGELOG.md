@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-01)
 
 ### Added
+- Spring 6 声明式 HTTP 客户端解析（#23）：`@HttpExchange` + `@GetExchange/@PostExchange/@PutExchange/@DeleteExchange/@PatchExchange`（`url`/`value` 作路径，`accept`/`contentType` 映射 produces/consumes；`@RequestParam/@PathVariable/@RequestBody/@RequestHeader` 参数语义与 Spring MVC 一致）。默认关闭——它是出站调用契约而非服务端接口，由设置 `apifoxHelper.includeHttpExchange` / 配置键 `includeHttpExchange`（环境变量 `API2APIFOX_INCLUDE_HTTP_EXCHANGE`）显式开启；开启后接口目录带 `client:` 前缀，与服务端 API 分目录避免混传
+- Spring 条件路由文档化（#54）：同 method+path 的 `@RequestMapping`/`@GetMapping` 的 `params`/`headers` 条件被去重丢弃时，按 `conditionDocMode` 处理——`off` 仅告警、`description` 把被丢弃接口的条件写进保留接口的描述、`query` 再把可解析条件提升为必填 query/header 参数（单值 `name=value` 条件保守标注 `enum`）；条件表达式一律原文透传，不做求值
 - JAXB 注解兜底（#57）：老 Jersey/JAX-RS 项目的 DTO 字段支持 `@XmlElement(name)`（JSON 属性名，优先级低于 `@JsonProperty`/`@SerializedName`/`@JSONField`）与 `@XmlTransient`（字段不进 schema）；其余 swagger 2 注解（`@ApiOperation(value/notes)`、`@ApiParam`、`@ApiResponses/@ApiResponse`、`@ApiModelProperty(value/example/required)`）在现有实现中已生效，本次补回归测试固定行为
 - `api2apifox watch` 监听模式（#51）：递归监听项目内 `*.java` 变更（口径与扫描 `include`/`exclude` 一致，`target`/`build`/隐藏目录除外），防抖（默认 800ms）合并批量保存，变更后自动重新执行 `export` 或 `sync`（`--command export|sync`，默认 export）。单轮解析/同步报错只打印诊断并继续监听，不退出；运行中再次变更合并到下一轮，不并发；`Ctrl+C` 优雅退出并打印成功/失败轮次与变更文件数，`--watch-max-runs <n>` 供 CI/测试在 N 轮后正常退出。每轮走既有全量分析（增量解析留给 #9/#47），变更文件数仅用于状态展示。`sync` 模式每轮自动写 Apifox，必须显式 `-y/--yes`（或先 `--dry-run`），且不做删除同步（`deleteUnmatchedResources` 被忽略并提示），删除仍需单独跑一次 `sync`
 - Gradle 项目依赖解析（#41）：解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnly`/`runtimeOnly` 依赖（字符串 `"g:a:v"` 与 `group/name/version` map 两种写法），从 `~/.gradle/caches/modules-2/files-2.1`（或 `GRADLE_USER_HOME`）定位 jar 并纳入类型索引；排除 `-sources`/`-javadoc`，显式版本优先、缺失时回退缓存最新版本；动态版本（`+`/`latest.integration`）与变量拼接版本给出 warning，不静默丢类型。与 Maven 通道并列，同名坐标 Maven 优先；Maven 项目产物零变化
