@@ -11,10 +11,13 @@ export class SettingsPanel {
   private readonly _secrets: vscode.SecretStorage;
   private _disposables: vscode.Disposable[] = [];
   private readonly _onSettingsChanged?: () => void;
+  /** 多根工作区下要写入的工作区文件夹(分组节点打开时指定) */
+  private readonly _scopeFolder?: vscode.WorkspaceFolder;
 
   public static createOrShow(
     secrets: vscode.SecretStorage,
-    onSettingsChanged?: () => void
+    onSettingsChanged?: () => void,
+    scopeFolder?: vscode.WorkspaceFolder
   ): SettingsPanel {
     const column = vscode.window.activeTextEditor
       ? vscode.window.activeTextEditor.viewColumn
@@ -36,18 +39,20 @@ export class SettingsPanel {
       }
     );
 
-    SettingsPanel.currentPanel = new SettingsPanel(panel, secrets, onSettingsChanged);
+    SettingsPanel.currentPanel = new SettingsPanel(panel, secrets, onSettingsChanged, scopeFolder);
     return SettingsPanel.currentPanel;
   }
 
   private constructor(
     panel: vscode.WebviewPanel,
     secrets: vscode.SecretStorage,
-    onSettingsChanged?: () => void
+    onSettingsChanged?: () => void,
+    scopeFolder?: vscode.WorkspaceFolder
   ) {
     this._panel = panel;
     this._secrets = secrets;
     this._onSettingsChanged = onSettingsChanged;
+    this._scopeFolder = scopeFolder;
 
     this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
     this._panel.webview.html = this._getHtmlForWebview(this._panel.webview);
@@ -93,13 +98,14 @@ export class SettingsPanel {
   }
 
   private async _sendInitData(): Promise<void> {
-    const settings = getSettings();
+    const settings = getSettings(this._scopeFolder?.uri);
     const token = (await getToken(this._secrets)) || "";
     this._panel.webview.postMessage({
       command: "init",
       data: {
         token,
         settings,
+        scopeFolderName: this._scopeFolder?.name ?? "",
       },
     });
   }
@@ -201,15 +207,26 @@ export class SettingsPanel {
       await setToken(this._secrets, cleanedToken || undefined);
 
       // 2. 保存 VS Code 配置项
-      const cfg = vscode.workspace.getConfiguration("apifoxHelper");
-      const target = vscode.workspace.workspaceFolders
+      const folders = vscode.workspace.workspaceFolders;
+      // 多根下从项目组进入时:绑定三件套(resource 作用域)写到文件夹级,
+      // 其余键仍是窗口级配置,写文件夹无效,统一写工作区/全局
+      const folderScoped = this._scopeFolder && folders && folders.length > 1;
+      const cfg = vscode.workspace.getConfiguration("apifoxHelper", null);
+      const target = folders
         ? vscode.ConfigurationTarget.Workspace
         : vscode.ConfigurationTarget.Global;
 
       await cfg.update("apiBaseUrl", cleanedBaseUrl.replace(/\/+$/, ""), target);
-      await cfg.update("teamName", formData.teamName || "", target);
-      await cfg.update("projectId", projectId, target);
-      await cfg.update("projectName", formData.projectName || "", target);
+      if (folderScoped) {
+        const folderCfg = vscode.workspace.getConfiguration("apifoxHelper", this._scopeFolder!.uri);
+        await folderCfg.update("teamName", formData.teamName || "", vscode.ConfigurationTarget.WorkspaceFolder);
+        await folderCfg.update("projectId", projectId, vscode.ConfigurationTarget.WorkspaceFolder);
+        await folderCfg.update("projectName", formData.projectName || "", vscode.ConfigurationTarget.WorkspaceFolder);
+      } else {
+        await cfg.update("teamName", formData.teamName || "", target);
+        await cfg.update("projectId", projectId, target);
+        await cfg.update("projectName", formData.projectName || "", target);
+      }
       await cfg.update("endpointConflictBehavior", formData.endpointConflictBehavior, target);
       await cfg.update("schemaConflictBehavior", formData.schemaConflictBehavior, target);
       await cfg.update("folderNameSource", formData.folderNameSource, target);

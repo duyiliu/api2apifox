@@ -21,9 +21,19 @@ test("computeHighlights 保持导出且合并重叠区间", () => {
   assert.match(src, /curr\[0\] <= prev\[1\]/);
 });
 
-test("勾选状态按 Apifox 项目隔离", () => {
-  assert.match(src, /checkedEndpoints:\$\{projectId > 0 \? projectId : "unbound"\}/);
+test("勾选状态按 Apifox 项目/工作区文件夹隔离", () => {
+  // 存储键按作用域生成:单根按项目 id(历史兼容),多根共享 workspace-folders 键
+  assert.match(src, /checkedEndpoints:\$\{scope\}/);
   assert.match(src, /setProjectScope\(projectId/);
+  assert.match(src, /"workspace-folders"/);
+  // 多根勾选键加入文件夹根,单根退化为 `method path` 兼容存量记录
+  assert.match(src, /checkedKeyOf\)?\(ep/);
+});
+
+test("多根工作区接口按文件夹分组", () => {
+  assert.match(src, /kind: "projectGroup"/);
+  assert.match(src, /endpointRootOf/);
+  assert.match(src, /folderSettingsOf/);
 });
 
 test("过滤状态区分可见与隐藏勾选", () => {

@@ -109,8 +109,8 @@ test("specForEndpoints 只保留指定接口的 path 项", () => {
 
 // 基线 scope:多根按文件夹分区;子集 scope 同时保留原范围与文件夹,切文件夹等同切项目
 test("baselineScopeKeyOf 多根隔离文件夹基线", () => {
-  assert.equal(baselineScopeKeyOf("workspace", "/srv/a", true), "workspace-folder:/srv/a");
-  assert.equal(baselineScopeKeyOf("workspace", undefined, true), "workspace-folder:unmanaged");
+  assert.equal(baselineScopeKeyOf("workspace", "/srv/a", true), "workspace");
+  assert.equal(baselineScopeKeyOf("workspace", undefined, true), "workspace");
   assert.equal(baselineScopeKeyOf("ext-checked", "/srv/a", true), "ext-checked@folder:/srv/a");
   assert.equal(baselineScopeKeyOf("workspace", "/srv/a", false), "workspace");
 });

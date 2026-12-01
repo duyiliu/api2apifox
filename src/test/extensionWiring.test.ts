@@ -222,6 +222,7 @@ function createHarness(): Harness {
         dispose() {},
       }),
       onDidSaveTextDocument: () => disposable,
+      onDidChangeWorkspaceFolders: () => disposable,
       onDidChangeConfiguration: (handler: typeof configChangeHandler) => {
         configChangeHandler = handler;
         return disposable;

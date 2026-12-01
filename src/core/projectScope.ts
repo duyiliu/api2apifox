@@ -124,15 +124,18 @@ export function checkedKeyOf(
   return folderKey ? `${folderKey}\u0000${ep.method} ${ep.path}` : `${ep.method} ${ep.path}`;
 }
 
-/** 多根分组下基线 scopeKey:文件夹本身就是项目作用域,不能与其它文件夹共享 workspace 基线 */
+/**
+ * 多根分组下子集同步的基线 scopeKey。整项目 workspace scope 不附加文件夹:
+ * 基线已经按 projectId 分区,切文件夹绑定不同项目天然互不污染;同 projectId 的多个
+ * 文件夹会合并成一个项目级同步目标,也应共享同一条 workspace 基线。子集 scope 额外
+ * 附加目标文件夹指纹,避免同 method+path/同名目录在不同文件夹下互相覆盖。
+ */
 export function baselineScopeKeyOf(baseScopeKey: string, folderKey: string | undefined, multiRoot: boolean): string {
-  if (!multiRoot) {
+  if (!multiRoot || baseScopeKey === "workspace") {
     return baseScopeKey;
   }
   const folderPart = folderKey || "unmanaged";
-  return baseScopeKey === "workspace"
-    ? `workspace-folder:${folderPart}`
-    : `${baseScopeKey}@folder:${folderPart}`;
+  return `${baseScopeKey}@folder:${folderPart}`;
 }
 
 function normalize(p: string): string {

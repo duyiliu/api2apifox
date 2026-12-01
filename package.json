@@ -126,6 +126,12 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "apifoxHelper.syncProjectGroupApis",
+        "title": "api2apifox: 同步此项目文件夹全部接口到 Apifox",
+        "icon": "$(cloud-upload)",
+        "enablement": "!apifoxHelper.syncing"
+      },
+      {
         "command": "apifoxHelper.syncFolderApis",
         "title": "api2apifox: 同步此目录全部接口到 Apifox",
         "icon": "$(cloud-upload)",
@@ -249,6 +255,26 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "apifoxHelper.syncProjectGroupApis",
+          "group": "inline",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.syncProjectGroupApis",
+          "group": "1_sync@1",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.selectProject",
+          "group": "1_sync@2",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
+        {
+          "command": "apifoxHelper.openSettingsPanel",
+          "group": "1_sync@3",
+          "when": "view == apifoxHelper.apiTree && viewItem == projectGroup"
+        },
         {
           "command": "apifoxHelper.clearFilter",
           "group": "inline",

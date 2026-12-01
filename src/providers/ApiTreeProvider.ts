@@ -253,11 +253,26 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
           grouped.set(root, [ep]);
         }
       }
+      // 与同步目标同口径:同 projectId 的多个文件夹合并成一条项目级 workspace 基线。
+      // 若按文件夹各自 diff,另一文件夹的接口会被误报为 removed。
+      const byProject = new Map<number, { roots: string[]; endpoints: EndpointInfo[]; settings: ApifoxSettings }>();
       for (const [root, endpoints] of grouped) {
         const scoped = this.folderSettingsOf?.(root) ?? getSettings();
-        const scopeKey = baselineScopeKeyOf("workspace", root, true);
-        const scope = file?.projects[String(scoped.projectId)]?.[scopeKey];
-        this.baselineDiffs.set(root, diffBaseline(scope, this.analysisSpec, endpoints));
+        const existing = byProject.get(scoped.projectId);
+        if (existing) {
+          existing.roots.push(root);
+          existing.endpoints.push(...endpoints);
+        } else {
+          byProject.set(scoped.projectId, { roots: [root], endpoints: [...endpoints], settings: scoped });
+        }
+      }
+      for (const [projectId, group] of byProject) {
+        const scopeKey = baselineScopeKeyOf("workspace", group.roots[0], true);
+        const scope = file?.projects[String(projectId)]?.[scopeKey];
+        const diff = diffBaseline(scope, this.analysisSpec, group.endpoints);
+        for (const root of group.roots) {
+          this.baselineDiffs.set(root, diff);
+        }
       }
     } catch {
       this.baselineDiff = undefined;
