@@ -125,6 +125,21 @@ export async function previewDeletions(request: SyncProjectRequest): Promise<Del
   return previewDeletionsFor(config, request, analyzed);
 }
 
+/**
+ * 删除预览(调用方已持有 client 时用这个)。
+ *
+ * 扩展侧在命令入口就已经建好登录好的 client,不必为了预览再造一个;
+ * CLI 没有现成 client,走 previewDeletions。两条路径共用这一份「拉只读快照 + 比对」实现,
+ * 避免扩展与 CLI 各写一份删除清单口径。远端不可用时抛错,不静默当作「没有删除」。
+ */
+export async function previewDeletionsWithClient(
+  client: ApifoxClient,
+  projectId: number,
+  analyzed: Pick<ProjectAnalysisResult, "spec">
+): Promise<DeletionPreview> {
+  return computeDeletionPreview(await client.exportOpenapi(projectId), analyzed.spec);
+}
+
 async function previewDeletionsFor(
   config: ResolvedConfig,
   request: SyncProjectRequest,
@@ -138,15 +153,13 @@ async function previewDeletionsFor(
     request.signal,
     { retryCount: config.retryCount }
   );
-  let remote: unknown;
   try {
-    remote = await client.exportOpenapi(config.projectId);
+    return await previewDeletionsWithClient(client, config.projectId, analyzed);
   } finally {
     if (client.retryEvents.length) {
       request.onRetry?.(client.retryEvents);
     }
   }
-  return computeDeletionPreview(remote, analyzed.spec);
 }
 
 /** 报告用的逐接口索引：dry-run 只给清单不给链接，真实同步按导入响应生成并归因降级。 */

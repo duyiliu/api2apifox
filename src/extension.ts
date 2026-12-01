@@ -16,11 +16,13 @@ import { SyncResultPanel } from "./views/SyncResultPanel";
 import { AnalyzeCache, AnalyzeOutput, endpointAt, withPathPrefix } from "./pipeline";
 import { createSingleFlight } from "./core/singleFlight";
 import { createAutoSyncController, AutoSyncOutcome, AutoSyncRunResult } from "./core/autoSync";
-import { hasImportFailures } from "./core/syncService";
+import { hasImportFailures, previewDeletionsWithClient } from "./core/syncService";
 import { loadSpringPathPrefixes, resetSpringPathPrefixCache, SpringPathPrefixes } from "./core/projectScanner";
 import { discoverMavenRepos, JarClassIndex, parsePomDependencies, resolveDependencyJars } from "./java/jarIndex";
 import { createGitEntryProbe, findNestedCheckoutRoot, isInHiddenDirectory, isSkippedCheckout } from "./java/scanScope";
-import { buildSyncPreflightDetail, syncTargetLabel } from "./ui/syncPreflight";
+import { buildSyncPreflightDetail, deletionPreviewSummary, syncTargetLabel } from "./ui/syncPreflight";
+import { DeletionPreview } from "./openapi/deletionPreview";
+import { resolveDeletionScope } from "./core/deletionScope";
 import { buildSyncReport, projectWebUrl } from "./ui/syncResult";
 
 const cache = new AnalyzeCache();
@@ -399,8 +401,9 @@ export function activate(context: vscode.ExtensionContext): void {
       rules: await loadHelperProperties(),
       enumFieldDoc: settings.enumFieldDoc,
       securityDocMode: settings.securityDocMode,
+      conditionDocMode: settings.conditionDocMode,
       // 目录命名、依赖 jar 索引与 application 路径前缀无法从 Java 源码派生,纳入结果缓存键,避免设置变化后复用旧结果
-      cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
+      cacheKey: [settings.folderNameSource, rootFolder, settings.enumFieldDoc, settings.securityDocMode, settings.conditionDocMode, activeJarIndexKey, openapiInfoVersion, springPrefix?.key ?? ""].join("\u0000"),
       // 接口路径前缀:按 Controller 源文件所属模块取 application 配置里的 context-path / servlet.path / base-path
       pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
       pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,
@@ -430,6 +433,8 @@ export function activate(context: vscode.ExtensionContext): void {
     scopeLabel: string;
     confirm?: boolean;
     selection?: { visible: number; hidden: number };
+    /** 本次同步是否覆盖整个工作区(只有它为 true 时删除传播才会生效) */
+    workspaceScope?: boolean;
   };
 
   /** 同步一组接口(整包/单文件/单接口共用):先校验账号项目,再解析、确认并上传。 */
@@ -459,10 +464,42 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.window.showWarningMessage(emptyHint);
           return;
         }
+        const settings = getSettings();
+        // 与 CLI 共用同一个守卫:--include/--exclude 类扫描收窄同样会放行删除的范围外接口。
+        const deletionScope = resolveDeletionScope({
+          requested: settings.deleteUnmatchedResources === true,
+          scopeType: options.workspaceScope === true ? "workspace" : "selection",
+          scopeLabel: options.scopeLabel,
+          include: settings.include,
+          exclude: settings.exclude,
+        });
+        const deleting = deletionScope.enabled;
+        // 关掉了删除就必须让人知道,否则「配置开着但没删」会被误读成功能失效。
+        if (deletionScope.notice) {
+          vscode.window.showWarningMessage(`api2apifox:${deletionScope.notice}`);
+        }
+        // 删除传播是破坏性操作:先拉远端快照算出「会删掉什么」,再让用户对着清单确认。
+        // 拉不到远端时直接失败,不能带着「未知删除范围」去执行。
+        let deletions: DeletionPreview | undefined;
+        if (deleting) {
+          try {
+            deletions = await vscode.window.withProgress(
+              {
+                location: vscode.ProgressLocation.Notification,
+                title: "api2apifox: 获取 Apifox 现有接口与数据模型...",
+                cancellable: false,
+              },
+              // 复用 syncService 的预览实现(与 CLI 同一份删除清单口径),client 已建好,不必再建一个
+              () => previewDeletionsWithClient(client, settings.projectId, analyzed)
+            );
+          } catch (err) {
+            vscode.window.showErrorMessage(`无法获取删除预览,已取消同步:${errorMessage(err)}`);
+            return;
+          }
+        }
         if (options.confirm) {
-          const settings = getSettings();
           const picked = await vscode.window.showWarningMessage(
-            "确认批量同步到 Apifox？",
+            deletions?.hasDeletions ? "确认删除并同步到 Apifox？" : "确认批量同步到 Apifox？",
             {
               modal: true,
               detail: buildSyncPreflightDetail({
@@ -475,24 +512,30 @@ export function activate(context: vscode.ExtensionContext): void {
                 schemaConflictBehavior: settings.schemaConflictBehavior,
                 visibleChecked: options.selection?.visible,
                 hiddenChecked: options.selection?.hidden,
+                deletions,
               }),
             },
-            "开始同步"
+            deletions?.hasDeletions ? "删除并同步" : "开始同步"
           );
-          if (picked !== "开始同步") {
+          const confirmLabel = deletions?.hasDeletions ? "删除并同步" : "开始同步";
+          if (picked !== confirmLabel) {
             return;
           }
         }
         try {
-          const settings = getSettings();
-          const outcome = await syncToApifox(client, settings, analyzed);
+          // 整个工作区才透传 workspaceScope:子集同步打开删除会删掉没选中的接口
+          const outcome = await syncToApifox(client, settings, analyzed, { workspaceScope: options.workspaceScope === true });
           // 结果面板：汇总计数与本次同步的接口清单（Apifox 只返回聚合计数，不做逐接口状态推断）
           SyncResultPanel.createOrShow(
             buildSyncReport({
               counters: outcome.counters,
               errors: outcome.errors,
               // 重试必须出现在结果面板的「需要关注」里,否则同步变慢看起来毫无原因
-              warnings: [...analyzed.warnings, ...retryMessages(outcome.retries)],
+              warnings: [
+                ...analyzed.warnings,
+                ...retryMessages(outcome.retries),
+                ...(deletions?.hasDeletions ? [`删除传播:${deletionPreviewSummary(deletions)}`] : []),
+              ],
               endpoints: analyzed.endpoints,
               importedEndpoints: outcome.endpoints,
               apiBaseUrl: settings.apiBaseUrl,
@@ -595,6 +638,7 @@ export function activate(context: vscode.ExtensionContext): void {
     "apifoxHelper.helperProperties.enabled",
     "apifoxHelper.helperProperties.enumFieldDoc",
     "apifoxHelper.securityDocMode",
+    "apifoxHelper.conditionDocMode",
     "apifoxHelper.dependencyRepos",
     "apifoxHelper.dependencyJars",
     "apifoxHelper.openapiInfoVersion",
@@ -1244,7 +1288,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await doSync(
         "没有扫描到任何 Java 源文件",
         (token) => analyzeWorkspace(undefined, token),
-        { scopeLabel: "整个工作区", confirm: true }
+        { scopeLabel: "整个工作区", confirm: true, workspaceScope: true }
       );
     })
   );
