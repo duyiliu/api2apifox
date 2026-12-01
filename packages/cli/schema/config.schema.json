@@ -19,6 +19,8 @@
     "folderNameSource": { "enum": ["tag", "controller"] },
     "securityDocMode": { "enum": ["description", "extension"], "default": "description" },
     "conditionDocMode": { "enum": ["off", "description", "query"], "default": "off" },
+    "includeHttpExchange": { "type": "boolean", "default": false },
+    "applySpringPathPrefix": { "type": "boolean", "default": true },
     "rootFolderName": { "type": "string" },
     "updateFolderOfChangedEndpoint": { "type": "boolean", "default": true },
     "deleteUnmatchedResources": { "type": "boolean", "default": false },

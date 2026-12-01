@@ -42,6 +42,7 @@ export function buildCliConfig(settings: ApifoxSettings, title?: string): Record
   config.folderNameSource = settings.folderNameSource;
   config.securityDocMode = settings.securityDocMode;
   config.conditionDocMode = settings.conditionDocMode;
+  config.includeHttpExchange = settings.includeHttpExchange;
   if (settings.rootFolderName.trim()) {
     config.rootFolderName = settings.rootFolderName.trim();
   }

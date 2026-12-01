@@ -57,6 +57,7 @@ test("buildCliConfig: 映射 CLI 已知字段,不导出 token 与扩展特有键
       enumFieldDoc: true,
       securityDocMode: "extension",
       conditionDocMode: "query",
+      includeHttpExchange: true,
       deleteUnmatchedResources: true,
       dependencyRepos: ["D:/repository"],
       dependencyJars: ["D:/lib/a.jar"],
@@ -74,6 +75,7 @@ test("buildCliConfig: 映射 CLI 已知字段,不导出 token 与扩展特有键
   assert.deepEqual(config.helperProperties, { enabled: true, enumFieldDoc: true });
   assert.equal(config.securityDocMode, "extension");
   assert.equal(config.conditionDocMode, "query");
+  assert.equal(config.includeHttpExchange, true);
   assert.equal(config.deleteUnmatchedResources, true);
   assert.deepEqual(config.dependencyRepos, ["D:/repository"]);
   assert.deepEqual(config.dependencyJars, ["D:/lib/a.jar"]);
@@ -187,5 +189,19 @@ test("writeCliConfig: 覆盖已存在文件(显式覆盖语义)", async () => {
     assert.deepEqual(file.include, ["new/**"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("导出的每个配置键都在随包 schema 中声明(additionalProperties:false 下漏键会让编辑器标红)", () => {
+  const schemaPath = path.resolve(__dirname, "../../packages/cli/schema/config.schema.json");
+  const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as {
+    additionalProperties?: boolean;
+    properties?: Record<string, unknown>;
+  };
+  assert.equal(schema.additionalProperties, false, "schema 应保持 additionalProperties:false");
+  const declared = new Set(Object.keys(schema.properties ?? {}));
+  const emitted = Object.keys(buildCliConfig(settings({ projectId: 1, schemaFolderId: 2, rootFolderName: "r", openapiInfoVersion: "1.0.0" }), "T"));
+  for (const key of emitted) {
+    assert.ok(declared.has(key), `导出键 ${key} 未在 config.schema.json 中声明`);
   }
 });
