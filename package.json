@@ -2,7 +2,7 @@
   "name": "api2apifox",
   "displayName": "api2apifox",
   "description": "零配置、全自动将 Java 项目 Controller/OpenAPI 接口同步至 Apifox 的 Java 接口解析与 Apifox 同步工具,全功能替代 IntelliJ Apifox Helper 插件",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "workspaces": [
     "packages/cli"
@@ -495,19 +495,26 @@
           "default": false,
           "description": "字段类型为枚举时,自动在字段描述后追加「(枚举类:类名)」。对应团队 groovy 规则意图,默认关。"
         },
-                "apifoxHelper.securityDocMode": {
+        "apifoxHelper.securityDocMode": {
           "type": "string",
-          "enum": ["description", "extension"],
+          "enum": [
+            "description",
+            "extension"
+          ],
           "default": "description",
           "description": "接口鉴权注解(@PreAuthorize/@SaCheckPermission/@Secured 等)的输出方式:description 追加到接口描述尾部;extension 写入 OpenAPI 扩展字段 x-permission/x-roles。"
         },
         "apifoxHelper.conditionDocMode": {
           "type": "string",
-          "enum": ["off", "description", "query"],
+          "enum": [
+            "off",
+            "description",
+            "query"
+          ],
           "default": "off",
           "description": "同 method+path 的 Spring 条件路由(@GetMapping(params=.../headers=...))被去重丢弃时的文档化方式:off 仅告警;description 把条件写进保留接口的描述;query 再把可解析条件提升为必填 query/header 参数(单值条件标注 enum)。"
         },
-"apifoxHelper.dependencyRepos": {
+        "apifoxHelper.dependencyRepos": {
           "type": "array",
           "items": {
             "type": "string"
