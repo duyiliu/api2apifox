@@ -38,6 +38,8 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 | `--dependency-repo <dir>` | 额外的本地 Maven 仓库目录，可重复（传入即替换配置值） |
 | `--dependency-jar <path>` | 显式依赖 jar 的绝对路径，可重复（传入即替换配置值） |
 | `--dependency-max-jars <n>` | 依赖 jar 解析总数上限，默认 120；`0` 表示不做依赖解析 |
+| `--cache-dir <dir>` | 跨运行解析缓存目录（源码 CST 与 jar 类信息）；缺省在 `os.tmpdir()` 下按项目根隔离，CI 可固定目录跨流水线复用 |
+| `--no-cache` | 完全关闭跨运行解析缓存（退化为每次全量解析） |
 | `--timeout-ms <ms>` | Apifox 请求等待上限，默认 300000 |
 | `--retry-count <n>` | 失败重试次数，默认 2；`0` 表示完全关闭 |
 | `--openapi-version <ver>` | OpenAPI `info.version` 显式值；缺省自动读取项目根 `pom.xml` 的 `<version>`（剔除 `-SNAPSHOT`），取不到则为 `1.0.0` |
@@ -177,7 +179,9 @@ API2APIFOX_TOKEN=APS_xxx api2apifox watch --project . --command sync --project-i
     "enumFieldDoc": false
   },
   "timeoutMs": 300000,
-  "retryCount": 2
+  "retryCount": 2,
+  "cacheEnabled": true,
+  "cacheDir": "/tmp/api2apifox-cache"
 }
 ```
 
@@ -186,6 +190,7 @@ API2APIFOX_TOKEN=APS_xxx api2apifox watch --project . --command sync --project-i
 - 本配置只作用于 CLI/Skill，与 VS Code 扩展的 `apifoxHelper.*` 设置（及扩展 SecretStorage 中的令牌）相互独立。
 - `securityDocMode`：`description`（默认）把接口鉴权注解（`@PreAuthorize`/`@SaCheckPermission`/`@Secured` 等）追加到接口描述尾部；`extension` 写入 `x-permission`/`x-roles` 扩展字段。均不生成 `security`/`securitySchemes`。
 - `includeHttpExchange`：`false`（默认）不解析 Spring 6 声明式 HTTP 客户端；`true` 时识别 `@HttpExchange` 接口（方法级 `@GetExchange`/`@PostExchange` 等，`url`/`value`/`path` 作路径，`accept`/`contentType` 映射 produces/consumes）。它是出站调用契约而非服务端接口，开启后接口目录带 `client:` 前缀与服务端 API 区分。
+- `cacheEnabled` / `cacheDir`（#47）：跨运行解析缓存（默认开）。源码 CST 按内容哈希寻址（内容不变必然命中，修改必失效），jar 类信息按「jar 路径 + mtime + size」指纹寻址（同路径替换内容整包失效）；`cacheDir` 缺省在 `os.tmpdir()` 下按项目根隔离，相对路径按项目根解析，写入 CI 工作区持久目录可跨流水线复用（若放项目内记得加入 `.gitignore`）。缓存文件损坏/格式版本不符时静默删除重建，绝不报错、绝不使用脏数据；缓存命中产物与全量解析逐字节一致（有测试固定）。`cacheEnabled: false`（或 `--no-cache`）完全关闭。
 
 ## 环境变量
 

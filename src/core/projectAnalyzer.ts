@@ -14,6 +14,7 @@ import {
 } from "../java/jarIndex";
 import { EndpointInfo } from "../java/model";
 import { analyze, analyzeSubset } from "../pipeline";
+import { createJarCache, createParseCache } from "./diskCache";
 import { Diagnostic, ProjectAnalysisResult, ResolvedConfig } from "./types";
 import { discoverSpringPathPrefixes, findProjectFiles, scanProject, throwIfAborted } from "./projectScanner";
 
@@ -88,6 +89,9 @@ export async function analyzeProject(request: AnalyzeProjectRequest): Promise<Pr
     pathPrefixOf: springPrefix ? (file: string) => springPrefix.prefixFor(file) : undefined,
     pathPrefixWarnings: springPrefix ? [...springPrefix.warnings, ...springPrefix.messages] : undefined,
     jarLookup: dependency.index ? (name: string) => dependency.index!.lookup(name) : undefined,
+    // 跨运行解析缓存(Issue #47):内容未变的文件跳过 java-parser;扩展端会话内已有
+    // AnalyzeCache 进程内缓存,磁盘缓存只接 CLI/analyzeProject 这条冷启动链路
+    parseCache: createParseCache(config.projectRoot, { cacheDir: config.cacheDir, cacheEnabled: config.cacheEnabled }),
   };
   try {
     const output = hasFilter
@@ -218,7 +222,12 @@ async function buildProjectJarIndex(
   if (!unique.length && !classDirs.length) {
     return { warnings };
   }
-  const index = JarClassIndex.build(unique, classDirs);
+  // 跨运行 jar ClassInfo 缓存(Issue #47):只缓存 jar 型条目;target/classes 原地重编译不可靠不进缓存
+  const index = JarClassIndex.build(
+    unique,
+    classDirs,
+    createJarCache(config.projectRoot, { cacheDir: config.cacheDir, cacheEnabled: config.cacheEnabled })
+  );
   return index.size ? { index, warnings } : { warnings: [...warnings, ...index.warnings] };
 }
 
