@@ -1,7 +1,7 @@
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "package": "@duyiliu/api2apifox",
   "sha256": {
-    "api2apifox.cjs": "59895458c3432ff89550230168f07387e85d240e712df1a3bd2eb69110ce90ea"
+    "api2apifox.cjs": "f2ca69020a5db564e43523d5b26e1bdfbdd0679e93b862d975d49ae43096b64a"
   }
 }
