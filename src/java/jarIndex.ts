@@ -691,6 +691,131 @@ export function parsePomDependencies(content: string): PomCoordinate[] {
   return out;
 }
 
+/* ---------------- Gradle 依赖坐标(#41) ---------------- */
+
+/** Gradle 依赖声明里解析出的坐标(含可选版本) */
+export interface GradleCoordinate extends PomCoordinate {
+  /** 显式版本;动态版本(+ / latest.*)或变量拼接时为 undefined */
+  version?: string;
+}
+
+/** Gradle 依赖配置里会进入 classpath 的那几个(compileOnly 只编译期,也纳入) */
+const GRADLE_CONFIGS = ["implementation", "api", "compileOnly", "runtimeOnly", "compile", "runtimeOnly", "testImplementation"];
+
+/**
+ * 从 build.gradle / build.gradle.kts 文本提取依赖坐标(Issue #41)。
+ * 覆盖两种常见写法:
+ *  - 字符串坐标 `implementation "g:a:v"` / `implementation("g:a:v")`
+ *  - map 形态 `implementation group: "g", name: "a", version: "v"`
+ * 动态版本(`+`、`latest.integration`)与变量拼接(`$var`、`${var}`)版本记为 undefined 并告警。
+ * 返回坐标 + 不可解析声明的告警(不静默丢)。
+ */
+export function parseGradleDependencies(text: string): { coords: GradleCoordinate[]; warnings: string[] } {
+  const coords: GradleCoordinate[] = [];
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  const add = (groupId: string, artifactId: string, version: string | undefined, raw: string) => {
+    if (!groupId || !artifactId) {
+      return;
+    }
+    const dynamic = version !== undefined && (/\+$/.test(version) || /^latest\./.test(version) || /\$\{?[A-Za-z_]/.test(version));
+    const key = `${groupId}:${artifactId}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      coords.push({ groupId, artifactId, ...(version && !dynamic ? { version } : {}) });
+    }
+    if (dynamic) {
+      warnings.push(`Gradle 依赖版本为动态或变量,无法定位 jar(以缓存实际版本为准):${raw.trim()}`);
+    }
+  };
+
+  // 1) 字符串坐标
+  const strRe = new RegExp(`(?:${GRADLE_CONFIGS.join("|")})\\s*\\(?\\s*["']([^"']+)["']`, "g");
+  for (const m of text.matchAll(strRe)) {
+    const parts = m[1].split(":");
+    if (parts.length >= 2) {
+      add(parts[0].trim(), parts[1].trim(), parts[2]?.trim(), m[0]);
+    } else {
+      warnings.push(`Gradle 依赖声明无法解析为 g:a:v:${m[1]}`);
+    }
+  }
+
+  // 2) map 形态 group: "g", name: "a", version: "v"
+  const mapRe = new RegExp(`(?:${GRADLE_CONFIGS.join("|")})\\s*\\(?\\s*group\\s*[:=]\\s*["']([^"']+)["']\\s*,\\s*name\\s*[:=]\\s*["']([^"']+)["'](?:\\s*,\\s*version\\s*[:=]\\s*["']([^"']+)["'])?`, "g");
+  for (const m of text.matchAll(mapRe)) {
+    add(m[1].trim(), m[2].trim(), m[3]?.trim(), m[0]);
+  }
+  return { coords, warnings };
+}
+
+/**
+ * 从 Gradle 缓存定位坐标对应的 jar(Issue #41):
+ * `<gradleHome>/caches/modules-2/files-2.1/<group>/<artifact>/<version>/<hash>/<artifact>-<version>.jar`。
+ * 版本优先取声明里的显式版本;否则取缓存目录中最新版本(动态版本的 best-effort)。
+ * 排除 -sources / -javadoc。
+ */
+export async function findJarsForGradleCoordinates(
+  gradleCacheRoot: string,
+  coords: GradleCoordinate[]
+): Promise<{ jars: string[]; warnings: string[] }> {
+  const jars: string[] = [];
+  const seen = new Set<string>();
+  const warnings: string[] = [];
+  for (const c of coords) {
+    const artifactDir = path.join(gradleCacheRoot, ...c.groupId.split("."), c.artifactId);
+    let versions: string[];
+    try {
+      versions = (await fs.promises.readdir(artifactDir)).filter((v) => !v.startsWith("."));
+    } catch {
+      continue;
+    }
+    if (!versions.length) {
+      continue;
+    }
+    // 显式版本优先;动态版本取自然排序最新
+    const chosen = c.version && versions.includes(c.version)
+      ? c.version
+      : [...versions].sort(versionCompare).pop();
+    if (!chosen) {
+      continue;
+    }
+    if (c.version && c.version !== chosen) {
+      warnings.push(`Gradle 依赖 ${c.groupId}:${c.artifactId}:${c.version} 在缓存中不存在,改用 ${chosen}`);
+    }
+    const versionDir = path.join(artifactDir, chosen);
+    let hashDirs: string[];
+    try {
+      hashDirs = (await fs.promises.readdir(versionDir)).filter((h) => !h.startsWith("."));
+    } catch {
+      continue;
+    }
+    const targetName = `${c.artifactId}-${chosen}.jar`;
+    for (const hash of hashDirs) {
+      const candidate = path.join(versionDir, hash, targetName);
+      if (!seen.has(candidate) && fs.existsSync(candidate)) {
+        seen.add(candidate);
+        jars.push(candidate);
+        break;
+      }
+    }
+  }
+  return { jars, warnings };
+}
+
+/** 默认 Gradle 用户缓存根:`$GRADLE_USER_HOME/caches/modules-2/files-2.1` 或 `~/.gradle/caches/modules-2/files-2.1` */
+export function defaultGradleCacheRoot(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const home = env.GRADLE_USER_HOME?.trim() || (os.homedir() ? path.join(os.homedir(), ".gradle") : "");
+  if (!home) {
+    return undefined;
+  }
+  const root = path.join(home, "caches", "modules-2", "files-2.1");
+  try {
+    return fs.existsSync(root) ? root : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 版本自然排序比较:"2.10.0" > "2.9.0" > "1.0.0-RELEASE" */
 function versionCompare(a: string, b: string): number {
   const pa = a.split(/[.-]/);
@@ -761,7 +886,13 @@ async function readEmbeddedPomXml(jarPath: string): Promise<string | undefined> 
 export async function resolveDependencyJars(
   repos: string[],
   pomCoords: PomCoordinate[],
-  opts: { maxRounds?: number; maxJars?: number } = {}
+  opts: {
+    maxRounds?: number;
+    maxJars?: number;
+    /** Gradle 缓存根(caches/modules-2/files-2.1);提供时把 Gradle 坐标一并定位(#41) */
+    gradleCacheRoot?: string;
+    gradleCoords?: GradleCoordinate[];
+  } = {}
 ): Promise<{ jars: string[]; warnings: string[] }> {
   const maxRounds = opts.maxRounds ?? 2;
   const maxJars = opts.maxJars ?? 120;
@@ -769,6 +900,26 @@ export async function resolveDependencyJars(
   const collectedSet = new Set<string>();
   const knownCoords = new Set(pomCoords.map((c) => `${c.groupId}:${c.artifactId}`));
   const warnings: string[] = [];
+
+  // Gradle 通道(#41):先按缓存定位,与 Maven 结果并列;同名坐标 Maven 优先(版本确定性)
+  if (opts.gradleCacheRoot && opts.gradleCoords?.length) {
+    const gradle = await findJarsForGradleCoordinates(opts.gradleCacheRoot, opts.gradleCoords);
+    warnings.push(...gradle.warnings);
+    const mavenArtifacts = new Set(pomCoords.map((c) => c.artifactId));
+    for (const j of gradle.jars) {
+      const base = path.basename(j);
+      // 若 Maven 已解析到同名 artifact,跳过 Gradle 版本(避免同一坐标两份 jar)
+      const artifact = base.replace(/-\d[^-]*\.jar$/, "");
+      if (mavenArtifacts.has(artifact) || collectedSet.has(j)) {
+        continue;
+      }
+      if (collected.length >= maxJars) {
+        break;
+      }
+      collected.push(j);
+      collectedSet.add(j);
+    }
+  }
 
   let roundCoords = pomCoords;
   let dropped = 0;

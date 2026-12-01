@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Gradle 项目依赖解析（#41）：解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnly`/`runtimeOnly` 依赖（字符串 `"g:a:v"` 与 `group/name/version` map 两种写法），从 `~/.gradle/caches/modules-2/files-2.1`（或 `GRADLE_USER_HOME`）定位 jar 并纳入类型索引；排除 `-sources`/`-javadoc`，显式版本优先、缺失时回退缓存最新版本；动态版本（`+`/`latest.integration`）与变量拼接版本给出 warning，不静默丢类型。与 Maven 通道并列，同名坐标 Maven 优先；Maven 项目产物零变化
 - 多模块 Maven 工作区兄弟模块 `target/classes` 兜底类型解析（#42）：`discoverWorkspaceModuleClassDirs` 遍历工作区 `pom.xml`，把各模块已构建的 `target/classes`（或 `<build><outputDirectory>` 字面量）作为目录型类站点加入类型索引；同名类以本地仓库 jar 优先（版本确定性），目录仅在 jar 未命中时兜底。未构建模块给出 warning 不阻断；新增配置键 `workspaceModules`（扩展 `apifoxHelper.workspaceModules`，默认开启）。多模块项目无需 `mvn install` 即可还原跨模块 DTO 字段；单模块/未构建项目产物零差异
 - 继承接口/抽象基类的泛型形参按具体类型实例化（#14）：`abstract class BaseController<T>` 的方法签名中引用 `T` 时，具体 Controller 写 `extends BaseController<User>` 即输出 `User` 与对应的 `$ref`，支持参数、请求体、返回类型与 `@ApiResponse` 额外响应体；多级继承逐级传递实参（`Mid<U> extends Base<U>` + `XController extends Mid<User>`）、可跨抽象基类与接口、嵌套泛型（`Base<List<User>>` 展开为数组）与多形参（`Map<K, List<V>>`）。继承时未给实参的形参无法推断，按原样保留并在 `warnings` 明示「泛型形参 T 未绑定」；非泛型继承的产物零差异
 - `.apifox-helper.properties` 规则按模块目录隔离（#17）：规则文件所在目录即作用域，只有该目录下的源码才应用其规则（项目根规则对所有源码生效），同 key 命中时模块规则覆盖根规则；`properties.additional` 链式规则继承主文件目录；依赖 jar 等源码之外的类型只应用项目根规则。修复多模块仓库中 A 模块的目录/忽略/字段规则串到 B 模块造成的静默文档污染；单模块项目产物零差异

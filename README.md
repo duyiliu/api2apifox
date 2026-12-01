@@ -198,6 +198,8 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 自动发现本地 Maven 仓库(发现链:JetBrains `MAVEN_REPOSITORY` 路径变量 → IDEA Maven 索引 → `~/.m2/settings.xml` → 默认 `~/.m2/repository`;均未命中可用 `dependencyRepos` 兜底),结合工作区 `pom.xml` 依赖坐标定位 jar,**按需解析 .class 字节码**(zip + 常量池 + 泛型签名 + RUNTIME 注解),还原源码之外的类型——字段、泛型、`@ApiModelProperty` 描述均可带出。
 
+Gradle 项目:解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnly`/`runtimeOnly` 坐标(字符串与 map 两种写法),从 `~/.gradle/caches/modules-2/files-2.1`(或 `GRADLE_USER_HOME`)定位 jar;动态版本(`+`/`latest.*`)与变量拼接版本给出 warning,以缓存实际版本为准。
+
 多模块 Maven 工作区:兄弟模块已构建的 `target/classes`(或 `<build><outputDirectory>` 字面量)自动纳入类型索引(#42),无需 `mvn install` 即可还原跨模块 DTO/基类字段;同名类以本地仓库 jar 优先(版本确定性),目录仅兜底。未构建的模块给出 warning;设置 `apifoxHelper.workspaceModules=false`(CLI 配置键 `workspaceModules`)可关闭。
 
 </details>
@@ -294,12 +296,12 @@ api2apifox scan --include "**/src/main/java/**/*.java" --exclude "**/target/**"
 
 **Apifox 是私有化部署能用吗?** 能。将 `apifoxHelper.apiBaseUrl` 改为私有化部署的开放 API 地址即可。
 
-**支持 Kotlin / Gradle 吗?** Kotlin 源码暂不支持(仅 Java)。Gradle 项目的依赖 jar 可通过 `apifoxHelper.dependencyJars` 显式指定。
+**支持 Kotlin / Gradle 吗?** Kotlin 源码暂不支持(仅 Java)。Gradle 项目的依赖 jar 会解析 `build.gradle(.kts)` 坐标并从 `~/.gradle/caches` 自动定位;覆盖不到的可用 `apifoxHelper.dependencyJars` 显式补充。
 
 ## ⚠️ 已知边界
 
 - **Kotlin 不支持**:需要第二套解析器(Kotlin 语法树),当前版本仅支持 Java 源码
-- **依赖 jar 类型识别的边界**:解析工作区 `pom.xml` 声明的直接依赖,并读取各 jar 内嵌 pom 再推断 2 轮传递依赖(jar 总数上限默认 120,可用 `maxDependencyJars` 调整;超出部分按依赖距离丢弃,告警会列出被丢弃的 jar 名);仍未覆盖的类型可通过 `dependencyJars` 显式补充;Gradle 项目请用 `dependencyJars` 显式指定;仓库中的同名类以先注册的 jar 为准
+- **依赖 jar 类型识别的边界**:解析工作区 `pom.xml` 声明的直接依赖,并读取各 jar 内嵌 pom 再推断 2 轮传递依赖(jar 总数上限默认 120,可用 `maxDependencyJars` 调整;超出部分按依赖距离丢弃,告警会列出被丢弃的 jar 名);仍未覆盖的类型可通过 `dependencyJars` 显式补充;Gradle 项目自动解析 `build.gradle(.kts)` 坐标并从 `~/.gradle/caches/modules-2/files-2.1` 定位 jar(动态版本/变量版本告警);仓库中的同名类以先注册的 jar 为准
 - **超大 jar 的条目数**:zip 的 central directory 按目录区实际长度解析,不受标准 EOCD 16 位条目数(上限 65535)限制;带 zip64 EOCD 记录时按记录中的真实条目数读取。若条目数与声明不一致、或 central directory 中途签名不符/记录被截断,解析告警会写明 jar 路径与实际/声明条数(如「条目数不完整 65535/70000」),已解析到的条目仍可用于类型兜底
 - 同项目内不同包下的**顶层**重名类型以简单名索引,后扫描到的覆盖先扫描到的(源码类型优先于 jar 类型;插件不做 import 解析,无法区分同名顶层类型)
 - 类体/接口体内的**嵌套类型按 Java 作用域解析**:支持完整的多层成员路径及泛型包装中的嵌套实参,字段类型里的简单名优先命中本类成员,再由内向外回退到顶层类型。不同类型同名时追加 `_2`、`_3` … 并告警;已完成的非递归同结构模型可复用,递归模型保留独立名称以保证引用准确

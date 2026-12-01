@@ -270,6 +270,7 @@ api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**
 - 自动发现本地 Maven 仓库（JetBrains `MAVEN_REPOSITORY` → IDEA 索引 → `~/.m2/settings.xml` → `~/.m2/repository`），按需解析 `.class` 字节码还原源码之外的类型。
 - `--dependency-repo` / `--dependency-jar` 可补充仓库与显式 jar；`--dependency-max-jars` 控制总数上限（默认 120，0 表示不做依赖解析）。
 - 多模块工作区：兄弟模块已构建的 `target/classes` 会自动纳入类型索引（配置键 `workspaceModules`，默认 `true`；同名类以本地仓库 jar 优先）。未构建模块会出现在 `warnings`。
+- Gradle 项目：解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnly`/`runtimeOnly` 坐标，从 `~/.gradle/caches/modules-2/files-2.1`（或 `GRADLE_USER_HOME`）定位 jar；动态版本与变量拼接版本出 `warnings`。
 - 不支持 Kotlin 源码；Gradle 依赖图不解析，请用 `--dependency-jar` 显式指定。
 - `.apifox-helper.properties` 规则子集可用；`groovy:` / `js:` 只支持安全的字符串拼接与 `it.ann()` 形态，其余规则告警跳过。
 
