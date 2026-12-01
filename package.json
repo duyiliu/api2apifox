@@ -66,6 +66,11 @@
         "enablement": "!apifoxHelper.syncing"
       },
       {
+        "command": "apifoxHelper.syncIncrementalWorkspace",
+        "title": "api2apifox: 仅同步变更到 Apifox (Sync Changes Only)",
+        "enablement": "!apifoxHelper.syncing"
+      },
+      {
         "command": "apifoxHelper.syncFile",
         "title": "api2apifox: 同步当前文件到 Apifox (Sync This File)",
         "icon": "$(cloud-upload)",
@@ -546,6 +551,11 @@
           "default": 2,
           "minimum": 0,
           "description": "Apifox 请求失败后的重试次数(默认 2,0 表示关闭)。仅对 429/502/503/504、导入接口的 403「他人正在导入」互斥冲突与瞬时网络错误生效;超时上限仍只约束单次请求,退避等待(1s、3s)另计。"
+        },
+        "apifoxHelper.syncBaseline": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否维护本地同步基线(记录上次成功同步的接口摘要)。开启后接口树标记「新增/已变更/未变化」,并支持「仅同步变更」命令;基线按 Apifox 项目与同步范围隔离,换项目互不污染。源码已删除的接口只按「远端疑似过期」告警,不会删除远端内容。"
         },
         "apifoxHelper.baseUrl": {
           "type": "string",

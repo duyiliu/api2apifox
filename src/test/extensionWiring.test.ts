@@ -36,6 +36,8 @@ interface RecordedWarning {
 interface Harness {
   vscode: any;
   root: string;
+  /** activate 时传入的 workspaceState 存储(基线断言用) */
+  lastMemento?: Map<string, unknown>;
   config: Record<string, unknown>;
   requests: RecordedRequest[];
   warnings: RecordedWarning[];
@@ -112,6 +114,7 @@ function createHarness(): Harness {
     applySpringPathPrefix: false,
     "helperProperties.enabled": false,
     retryCount: 0,
+    syncBaseline: true,
     autoSync: "off",
     enableCodeLens: false,
     include: ["**/src/main/java/**/*.java"],
@@ -345,6 +348,7 @@ function makeContext(vscode: any): any {
   const store = new Map<string, string>([["apifoxHelper.token", "test-token"]]);
   const memento = new Map<string, unknown>();
   return {
+    memento,
     subscriptions: [],
     secrets: {
       get: async (key: string) => store.get(key),
@@ -384,7 +388,9 @@ test("extension 接线:上传层/解析层绿了不代表入口接了线(#20 / #
   harness.config.apiBaseUrl = apifox.baseUrl;
 
   const extension = loadExtension(harness.vscode);
-  extension.activate(makeContext(harness.vscode));
+  const ctx = makeContext(harness.vscode);
+  harness.lastMemento = ctx.memento;
+  extension.activate(ctx);
   // activate 末尾会异步刷新接口树;等它落地,避免与下面的命令互相干扰
   await new Promise((resolve) => setTimeout(resolve, 300));
 
@@ -474,6 +480,57 @@ test("extension 接线:上传层/解析层绿了不代表入口接了线(#20 / #
       );
       assert.deepEqual(operation!.tags, ["client:OrderClient"], "出站调用契约的目录要带 client: 前缀");
       assert.equal(operation!["x-apifox-folder"], "client:OrderClient", "Apifox 建目录用的 x-apifox-folder 同样带前缀");
+    });
+
+    await t.test("syncWorkspace 成功后把基线写进 workspaceState(Issue #9)", async () => {
+      // extension.activate 只跑一次,context 在同一作用域;这里从最近一次的 memento 读
+      harness.requests.length = 0;
+      harness.errors.length = 0;
+      await harness.commands.get("apifoxHelper.syncWorkspace")!();
+      assert.deepEqual(harness.errors, [], "同步不应失败");
+      const baseline = harness.lastMemento?.get("syncBaseline") as
+        | { projects?: Record<string, Record<string, { operations?: Record<string, unknown> }>> }
+        | undefined;
+      const ops = baseline?.projects?.["10"]?.["workspace"]?.operations ?? {};
+      assert.ok(
+        Object.keys(ops).some((k) => k.includes("/api/list")),
+        `成功后 workspaceState 必须落基线,否则「仅同步变更」与差异徽标全都空转:${JSON.stringify(Object.keys(baseline?.projects ?? {}))}`
+      );
+    });
+
+    await t.test("syncIncrementalWorkspace:导入包只含相对基线新增/已变更的接口", async () => {
+      // 上一次 syncWorkspace 已把 /api/list 写进基线;新增一个端点 /list2 后做增量同步
+      const javaFile = path.join(harness.root, "src/main/java/demo/ListController.java");
+      fs.writeFileSync(
+        javaFile,
+        JAVA_FIXTURE.replace(
+          'public String listV2() { return "v2"; }',
+          'public String listV2() { return "v2"; }\n\n  @GetMapping("/list2")\n  public String list2() { return "2"; }'
+        ),
+        "utf8"
+      );
+      harness.requests.length = 0;
+      harness.errors.length = 0;
+      await harness.commands.get("apifoxHelper.syncIncrementalWorkspace")!();
+      assert.deepEqual(harness.errors, [], `增量同步不应失败:${harness.errors.join(";")}`);
+      const spec = lastImportedSpec(harness);
+      const keys = Object.keys(spec.paths ?? {});
+      assert.deepEqual(
+        keys,
+        ["/api/list2"],
+        `增量同步只应上传新增的 /api/list2;若上传全部说明 baselineStore/incrementalOnly 没接进 syncToApifox:${JSON.stringify(keys)}`
+      );
+      // 基线 merge 回写:未上传的 /api/list 记录仍保留
+      const baseline = harness.lastMemento?.get("syncBaseline") as
+        | { projects?: Record<string, Record<string, { operations?: Record<string, unknown> }>> }
+        | undefined;
+      const ops = baseline?.projects?.["10"]?.["workspace"]?.operations ?? {};
+      assert.ok(
+        Object.keys(ops).some((k) => k.includes("/api/list")) && Object.keys(ops).some((k) => k.includes("/api/list2")),
+        "增量 merge 后未上传接口的基线记录必须保留"
+      );
+      // 还原 fixture,避免影响后续用例
+      fs.writeFileSync(javaFile, JAVA_FIXTURE, "utf8");
     });
 
     // 每一个都是「设置已声明、但不在监听列表里就会静默不刷新」的接线点

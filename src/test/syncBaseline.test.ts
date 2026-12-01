@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import Module from "node:module";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,6 +18,18 @@ import {
 } from "../core/syncBaseline";
 import { EndpointInfo } from "../java/model";
 import { OpenApiSpec } from "../openapi/builder";
+import type { endpointBaselineStatus as endpointBaselineStatusFn } from "../providers/ApiTreeProvider";
+
+// ApiTreeProvider 顶层引用 vscode;静态 import 会被提升,必须先装桩再 require
+const loader = Module as unknown as { _load: (...args: unknown[]) => unknown };
+const originalLoad = loader._load;
+loader._load = function (request: string, ...rest: unknown[]) {
+  return request === "vscode" ? {} : (originalLoad as (...args: unknown[]) => unknown).call(Module, request, ...rest);
+} as typeof loader._load;
+const { endpointBaselineStatus } = require("../providers/ApiTreeProvider") as {
+  endpointBaselineStatus: typeof endpointBaselineStatusFn;
+};
+loader._load = originalLoad;
 function ep(method: string, apiPath: string, operationId = `${method}_${apiPath}`): EndpointInfo {
   return {
     method,
@@ -219,4 +232,16 @@ test("fileBaselineStore:版本不符的基线文件按无基线处理", () => {
   store.save({ version: 999, projects: {} } as BaselineFile);
   assert.equal(loadBaselineFile(store), undefined);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/* ---------------- endpointBaselineStatus(接口树徽标) ---------------- */
+
+test("endpointBaselineStatus:新增/已变更/未变化/无基线分类正确", () => {
+  const diff = diffBaseline(undefined, SPEC_V1, [ep("GET", "/a")]);
+  assert.equal(endpointBaselineStatus(ep("GET", "/a"), diff), "untracked");
+  const file = updateBaseline(undefined, { projectId: 1, scopeKey: "workspace", spec: SPEC_V1, endpoints: [ep("GET", "/a")] });
+  const scope = file.projects["1"]["workspace"];
+  const unchanged = diffBaseline(scope, SPEC_V1, [ep("GET", "/a"), ep("GET", "/c")]);
+  assert.equal(endpointBaselineStatus(ep("GET", "/a"), unchanged), "unchanged");
+  assert.equal(endpointBaselineStatus(ep("GET", "/c"), unchanged), "added");
 });

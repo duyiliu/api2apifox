@@ -63,6 +63,7 @@ export function buildCliConfig(settings: ApifoxSettings, title?: string): Record
   config.maxDependencyJars = settings.maxDependencyJars;
   config.workspaceModules = settings.workspaceModules;
   config.retryCount = settings.retryCount;
+  config.syncBaseline = settings.syncBaseline;
   return config;
 }
 

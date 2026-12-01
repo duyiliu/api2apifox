@@ -3,6 +3,8 @@ dist/
 out/
 *.vsix
 openapi.gen.json
+# 本地同步基线（Issue #9）：按机器/项目生成，不进版本库
+.api2apifox-sync-baseline.json
 *.log
 .vscode/*
 !.vscode/launch.json

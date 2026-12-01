@@ -39,6 +39,7 @@ function config(root: string, overrides: Partial<ResolvedConfig> = {}): Resolved
     maxDependencyJars: 120,
     timeoutMs: 5_000,
     retryCount: 2,
+    syncBaseline: true,
     ...overrides,
   };
 }

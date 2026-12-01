@@ -30,6 +30,10 @@ export interface CliOptions {
   token?: string;
   dryRun: boolean;
   yes: boolean;
+  /** 仅同步变更(Issue #9):相对本地基线的新增/已变更接口才进入导入包;无基线时按全量 */
+  incremental: boolean;
+  /** 显式关闭「仅同步变更」(覆盖增量习惯用法;与 --incremental 互斥校验) */
+  noIncremental: boolean;
   /** 不生成并打开同步结果报告页(sync 专用) */
   noReport: boolean;
   endpointConflictBehavior?: ConflictBehavior;
@@ -85,6 +89,8 @@ const argumentOptions = {
   token: { type: "string" },
   "dry-run": { type: "boolean", default: false },
   yes: { type: "boolean", short: "y", default: false },
+  incremental: { type: "boolean", default: false },
+  "no-incremental": { type: "boolean", default: false },
   "no-report": { type: "boolean", default: false },
   "endpoint-conflict": { type: "string" },
   "schema-conflict": { type: "string" },
@@ -139,6 +145,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (command !== "export" && (parsed.values.check || parsed.values.baseline !== undefined)) {
     throw new CliError("INVALID_ARGUMENT", "--baseline / --check 仅用于 export 命令", 2);
   }
+  if (parsed.values.incremental && parsed.values["no-incremental"]) {
+    throw new CliError("INVALID_ARGUMENT", "--incremental 与 --no-incremental 不能同时使用", 2);
+  }
+  if ((parsed.values.incremental || parsed.values["no-incremental"]) && command !== "sync") {
+    throw new CliError("INVALID_ARGUMENT", "--incremental / --no-incremental 仅用于 sync 命令", 2);
+  }
   const projectId = parsed.values["project-id"] === undefined ? undefined : parsePositiveInteger(parsed.values["project-id"], "--project-id");
   return {
     command: command as CommandName | undefined,
@@ -162,6 +174,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     token: parsed.values.token,
     dryRun: parsed.values["dry-run"] ?? false,
     yes: parsed.values.yes ?? false,
+    incremental: parsed.values.incremental ?? false,
+    noIncremental: parsed.values["no-incremental"] ?? false,
     noReport: parsed.values["no-report"] ?? false,
     endpointConflictBehavior: parseConflict(parsed.values["endpoint-conflict"], "--endpoint-conflict"),
     schemaConflictBehavior: parseConflict(parsed.values["schema-conflict"], "--schema-conflict"),

@@ -50,6 +50,7 @@ function config(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
     maxDependencyJars: 120,
     timeoutMs: 5_000,
     retryCount: 0,
+    syncBaseline: true,
     ...overrides,
   };
 }

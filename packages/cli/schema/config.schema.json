@@ -40,7 +40,8 @@
     "cacheEnabled": { "type": "boolean", "default": true },
     "workspaceModules": { "type": "boolean", "default": true },
     "timeoutMs": { "type": "number", "exclusiveMinimum": 0 },
-    "retryCount": { "type": "integer", "minimum": 0, "default": 2 }
+    "retryCount": { "type": "integer", "minimum": 0, "default": 2 },
+    "syncBaseline": { "type": "boolean", "default": true, "description": "是否维护本地同步基线(Issue #9):同步成功后按「项目 + 同步范围」记录接口摘要,--dry-run 附差异清单,--incremental 据此裁剪导入包" }
   },
   "$defs": {
     "conflictBehavior": {

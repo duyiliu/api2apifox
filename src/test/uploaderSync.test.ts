@@ -131,3 +131,130 @@ test("project refresh failure returns to teams and allows cancellation", async (
  const result = await selectProject({listTeams: async () => [team], listTeamProjects: async () => { if (++calls === 2) throw new Error("project refresh failed"); return [project]; }});
  assert.equal(result, false); assert.equal(calls, 2); assert.ok(messages.some(s => s.includes("project refresh failed")));
 });
+
+/* ---------------- Issue #9:增量同步与本地基线(uploader 侧) ---------------- */
+
+const {updateBaseline} = require("../core/syncBaseline");
+
+function baselineEp(method: string, apiPath: string) {
+ return {method, path: apiPath, operationId: `${method}_${apiPath}`, summary: `${apiPath} 接口`, tag: "T", controller: "C", parameters: [], fsPath: "/p/C.java", flavor: "spring-mvc"};
+}
+function baselineAnalyzed() {
+ return {
+   spec: {
+     openapi: "3.0.3",
+     info: {title: "p", version: "1.0.0"},
+     paths: {
+       "/a": {get: {operationId: "GET_/a", responses: {}}},
+       "/b": {get: {operationId: "GET_/b", responses: {}}},
+     },
+     components: {schemas: {}},
+   },
+   endpoints: [baselineEp("GET", "/a"), baselineEp("GET", "/b")],
+   warnings: [],
+ };
+}
+function baselineSettings(extra: Record<string, unknown> = {}) {
+ return {
+   projectId: 10, schemaFolderId: 0, schemaFolderName: "",
+   endpointConflictBehavior: "OVERWRITE_EXISTING", schemaConflictBehavior: "OVERWRITE_EXISTING",
+   updateFolderOfChangedEndpoint: true, deleteUnmatchedResources: false,
+   include: ["**/src/main/java/**/*.java"],
+   exclude: ["**/target/**", "**/build/**", "**/src/test/**", "**/sample/**", "**/.*/**"],
+   syncBaseline: true,
+   ...extra,
+ } as never;
+}
+function memBaselineStore() {
+ const store: {data?: unknown; load: () => unknown; save: (f: unknown) => void} = {
+   load: () => store.data,
+   save: (f) => { store.data = f; },
+ };
+ return store;
+}
+
+test("uploader 增量同步:导入包只含新增/已变更接口,未变化的不上传", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ store.save(updateBaseline(undefined, {projectId: 10, scopeKey: "workspace", spec: analyzed.spec, endpoints: analyzed.endpoints}));
+ // /a 变更,/b 未变
+ const modified = baselineAnalyzed();
+ (modified.spec.paths as any)["/a"].get = {operationId: "GET_/a", summary: "v2"};
+ let specSent = "";
+ const client = {retryEvents: [], importOpenapi: async (_id: unknown, spec: unknown) => { specSent = spec as string; return {counters: {}, errors: []}; }};
+ const outcome = await syncToApifox(client, baselineSettings(), modified, {
+   baselineStore: store as never, baselineScopeKey: "workspace", incrementalOnly: true,
+ });
+ assert.equal(outcome.incremental, true);
+ assert.equal(outcome.uploadedCount, 1);
+ assert.deepEqual(Object.keys(JSON.parse(specSent).paths), ["/a"], "只有变更的 /a 进入导入包");
+ // merge 回写:/b 旧摘要保留
+ const saved = (store.data as any).projects["10"]["workspace"];
+ assert.ok(saved.operations["GET /b"], "增量 merge 后未上传接口的基线记录必须保留");
+});
+
+test("uploader 增量同步:相对基线零变化时不发请求", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ store.save(updateBaseline(undefined, {projectId: 10, scopeKey: "workspace", spec: analyzed.spec, endpoints: analyzed.endpoints}));
+ let calls = 0;
+ const client = {retryEvents: [], importOpenapi: async () => { calls++; return {counters: {}, errors: []}; }};
+ const outcome = await syncToApifox(client, baselineSettings(), analyzed, {
+   baselineStore: store as never, baselineScopeKey: "workspace", incrementalOnly: true,
+ });
+ assert.equal(calls, 0, "零变化不发请求");
+ assert.equal(outcome.uploadedCount, 0);
+ assert.match(outcome.message, /没有变化/);
+});
+
+test("uploader 增量同步:deleteUnmatchedResources 在增量模式下被忽略并提示", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ store.save(updateBaseline(undefined, {projectId: 10, scopeKey: "workspace", spec: analyzed.spec, endpoints: analyzed.endpoints}));
+ const modified = baselineAnalyzed();
+ (modified.spec.paths as any)["/a"].get = {operationId: "GET_/a", summary: "v2"};
+ let options: any;
+ const client = {retryEvents: [], importOpenapi: async (_id: unknown, _spec: unknown, opts: unknown) => { options = opts; return {counters: {}, errors: []}; }};
+ const outcome = await syncToApifox(client, baselineSettings({deleteUnmatchedResources: true}), modified, {
+   baselineStore: store as never, baselineScopeKey: "workspace", incrementalOnly: true, workspaceScope: true,
+ });
+ assert.equal(options.deleteUnmatchedResources, false, "增量导入包是子集,开删除会误删未上传接口");
+ assert.match(outcome.message, /删除传播/);
+});
+
+test("uploader:同步成功后回写基线,下一次 diff 全部 unchanged", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ const client = {retryEvents: [], importOpenapi: async () => ({counters: {endpointUpdated: 2}, errors: []})};
+ const outcome = await syncToApifox(client, baselineSettings(), analyzed, {
+   baselineStore: store as never, baselineScopeKey: "workspace",
+ });
+ assert.ok((store.data as any)?.projects["10"]["workspace"].operations["GET /a"], "成功同步后基线必须落盘");
+ assert.equal(outcome.baseline?.added.length, 2, "首次同步全部按新增");
+ const second = await syncToApifox(client, baselineSettings(), analyzed, {
+   baselineStore: store as never, baselineScopeKey: "workspace",
+ });
+ assert.equal(second.baseline?.unchanged.length, 2);
+ assert.equal(second.baseline?.added.length, 0);
+});
+
+test("uploader:导入有失败项时不回写基线", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ const client = {retryEvents: [], importOpenapi: async () => ({counters: {endpointFailed: 1}, errors: []})};
+ await syncToApifox(client, baselineSettings(), analyzed, {
+   baselineStore: store as never, baselineScopeKey: "workspace",
+ });
+ assert.equal(store.data, undefined, "失败项存在时不能把半失败状态记成已同步");
+});
+
+test("uploader:不同 projectId 的基线互不污染(切项目相当于重置)", async () => {
+ const store = memBaselineStore();
+ const analyzed = baselineAnalyzed();
+ store.save(updateBaseline(undefined, {projectId: 10, scopeKey: "workspace", spec: analyzed.spec, endpoints: analyzed.endpoints}));
+ const client = {retryEvents: [], importOpenapi: async () => ({counters: {}, errors: []})};
+ const outcome = await syncToApifox(client, baselineSettings({projectId: 99}), analyzed, {
+   baselineStore: store as never, baselineScopeKey: "workspace",
+ });
+ assert.equal(outcome.baseline?.hasBaseline, false, "换项目后无该项目基线,全部按首次同步处理");
+});

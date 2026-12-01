@@ -2,6 +2,14 @@ import * as vscode from "vscode";
 import { EndpointInfo } from "../java/model";
 import { getSettings } from "../config/settings";
 import {
+  BaselineDiff,
+  BaselineStore,
+  diffBaseline,
+  loadBaselineFile,
+  operationKey,
+} from "../core/syncBaseline";
+import { OpenApiSpec } from "../openapi/builder";
+import {
   buildFolderTree,
   countFolderEndpoints,
   flattenFolderEndpoints,
@@ -21,6 +29,7 @@ import {
 
 export type ApiTreeNode =
   | { kind: "banner"; projectId: number; projectName: string; teamName: string }
+  | { kind: "baselineBar"; added: number; changed: number; unchanged: number; removed: number }
   | {
       kind: "filterBar";
       keyword: string;
@@ -45,6 +54,33 @@ const METHOD_ICON: Record<string, { id: string; color: string }> = {
   PATCH: { id: "diff", color: "charts.purple" },
   DELETE: { id: "trash", color: "testing.iconFailed" },
 };
+
+/** 接口行的基线状态徽标(拼进 description 前缀,Issue #9) */
+const BASELINE_BADGE: Record<"added" | "changed" | "unchanged", string> = {
+  added: "🆕 新增",
+  changed: "✏️ 已变更",
+  unchanged: "✔ 未变化",
+};
+
+/** 按基线差异给接口分类(纯函数,可单测):无基线时一律 untracked,removed 不在源码清单里故不在此分类 */
+export function endpointBaselineStatus(
+  ep: EndpointInfo,
+  diff: BaselineDiff | undefined
+): "added" | "changed" | "unchanged" | "untracked" {
+  if (!diff?.hasBaseline) {
+    return "untracked";
+  }
+  const key = operationKey(ep.method, ep.path);
+  const inList = (items: { method: string; path: string }[]) =>
+    items.some((item) => operationKey(item.method, item.path) === key);
+  if (inList(diff.added)) {
+    return "added";
+  }
+  if (inList(diff.changed)) {
+    return "changed";
+  }
+  return "unchanged";
+}
 
 /** 关键字匹配高亮区间计算(纯函数,可单测) */
 export function computeHighlights(text: string, tokens: string[]): [number, number][] {
@@ -106,7 +142,11 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
   private checked: Set<string>; // `${method} ${path}`
   /** 用户主动展开(true)/收起(false)过的目录,未操作过的目录跟随默认状态 */
   private readonly folderUserExpanded = new Map<string, boolean>();
-  private analysis: { endpoints: EndpointInfo[] } | undefined;
+  private analysis: { endpoints: EndpointInfo[]; spec?: OpenApiSpec } | undefined;
+  /** 当前项目 workspace scope 的基线差异(Issue #9;仅整项目同步维护,子集同步不更新它) */
+  private baselineDiff: BaselineDiff | undefined;
+  /** 当前 analysis 的 spec(基线 diff 需要 operation 摘要) */
+  private analysisSpec: OpenApiSpec | undefined;
   private filterKeyword: string = "";
   private filteredEndpoints: EndpointInfo[] = [];
   private checkedProjectId: number;
@@ -114,7 +154,7 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
 
   constructor(
     /** 重新解析工作区(与同步命令共用 analyzeOptions/collectFiles) */
-    private readonly analyzeAll: () => Promise<{ endpoints: EndpointInfo[] } | undefined>,
+    private readonly analyzeAll: () => Promise<{ endpoints: EndpointInfo[]; spec?: OpenApiSpec } | undefined>,
     /** 目录命名(与同步 folderOf 一致;返回目录 key) */
     private readonly folderKeyOf: (ep: EndpointInfo) => string,
     /** 工作区状态存储(勾选集合跨会话保持) */
@@ -142,8 +182,48 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
       return;
     }
     this.analysis = analysis;
+    this.analysisSpec = analysis?.spec;
+    this.refreshBaseline();
     this.rebuild();
     this._onDidChange.fire();
+  }
+
+  /** workspaceState 下的基线存储(与 CLI 文件基线同一 JSON 结构,存储互不相通) */
+  private mementoBaselineStore(): BaselineStore {
+    const memento = this.workspaceState;
+    return {
+      load: () => memento.get("syncBaseline") as never,
+      save: (file) => {
+        void memento.update("syncBaseline", file);
+      },
+    };
+  }
+
+  /** 重算 workspace scope 基线差异:解析刷新、项目切换或同步完成后调用 */
+  refreshBaseline(): void {
+    const settings = getSettings();
+    if (settings.syncBaseline === false || !this.analysis || !this.analysisSpec) {
+      this.baselineDiff = undefined;
+      return;
+    }
+    try {
+      const file = loadBaselineFile(this.mementoBaselineStore());
+      const scope = file?.projects[String(settings.projectId)]?.["workspace"];
+      this.baselineDiff = diffBaseline(scope, this.analysisSpec, this.analysis.endpoints);
+    } catch {
+      this.baselineDiff = undefined;
+    }
+  }
+
+  /** 同步成功后由命令侧调用:重新计算差异并刷新徽标 */
+  notifyBaselineUpdated(): void {
+    this.refreshBaseline();
+    this.fireChanged();
+  }
+
+  /** 对外暴露的基线存储(同步命令写入用;按 projectId + scopeKey 两级隔离) */
+  get baselineStore(): BaselineStore {
+    return this.mementoBaselineStore();
   }
 
   /** Apifox 项目切换后加载该项目独立的勾选集合，避免跨项目误同步。 */
@@ -255,6 +335,20 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
       item.contextValue = "filterBar";
       return item;
     }
+    if (element.kind === "baselineBar") {
+      const item = new vscode.TreeItem(
+        `基线: 🆕${element.added} ✏️${element.changed} ✔${element.unchanged} ⚠${element.removed}`,
+        vscode.TreeItemCollapsibleState.None
+      );
+      item.iconPath = new vscode.ThemeIcon("diff");
+      item.description = "上次成功同步的差异";
+      item.tooltip =
+        `相对上次成功同步(整项目基线):\n🆕 新增 ${element.added} · ✏️ 已变更 ${element.changed} · ` +
+        `✔ 未变化 ${element.unchanged} · ⚠ 远端疑似过期 ${element.removed}` +
+        "\n子集同步(单文件/单接口/勾选)不影响该基线;疑似过期接口默认只标记不删除";
+      item.contextValue = "baselineBar";
+      return item;
+    }
     if (element.kind === "empty") {
       const isFiltered = this.isFiltered();
       const item = new vscode.TreeItem(element.message, vscode.TreeItemCollapsibleState.None);
@@ -313,10 +407,13 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
 
     const icon = METHOD_ICON[ep.method] ?? { id: "circle-filled", color: "charts.blue" };
     item.iconPath = new vscode.ThemeIcon(icon.id, new vscode.ThemeColor(icon.color));
-    item.description = ep.summary ?? "";
+    const status = endpointBaselineStatus(ep, this.baselineDiff);
+    const badge = status === "untracked" ? "" : `${BASELINE_BADGE[status]} `;
+    item.description = `${badge}${ep.summary ?? ""}`.trim();
     item.tooltip = new vscode.MarkdownString(
       `**${ep.summary ?? ep.path}**\n\n\`${ep.method} ${ep.path}\`\n\n${ep.controller}.${ep.operationId}` +
-        (ep.deprecated ? "\n\n⚠ 已废弃(@Deprecated)" : "")
+        (ep.deprecated ? "\n\n⚠ 已废弃(@Deprecated)" : "") +
+        (status !== "untracked" ? `\n\n同步状态:${BASELINE_BADGE[status]}(相对上次成功同步)` : "")
     );
     item.checkboxState = this.checked.has(`${ep.method} ${ep.path}`)
       ? vscode.TreeItemCheckboxState.Checked
@@ -344,6 +441,17 @@ export class ApiTreeProvider implements vscode.TreeDataProvider<ApiTreeNode> {
 
       const nodes: ApiTreeNode[] = [bannerNode];
       const stats = this.getFilterStats();
+
+      // 有 workspace 基线时挂一行差异概览(纯展示;「仅同步变更」走命令)
+      if (!this.isFiltered() && this.baselineDiff?.hasBaseline) {
+        nodes.push({
+          kind: "baselineBar",
+          added: this.baselineDiff.added.length,
+          changed: this.baselineDiff.changed.length,
+          unchanged: this.baselineDiff.unchanged.length,
+          removed: this.baselineDiff.removed.length,
+        });
+      }
 
       // 过滤激活时在 banner 下常驻一行:关键字 + 命中数,附行内清除按钮
       if (this.isFiltered()) {
