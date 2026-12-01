@@ -13,6 +13,15 @@ import { CliOptions, parseCliArgs } from "./args";
 import { CliError, toCliError } from "./errors";
 import { diagnosticMessages, FailureEnvelope, SuccessEnvelope, writeJson, writeText } from "./output";
 import { buildCliSyncReport, folderOfEndpoint, writeReportAndOpen } from "./report";
+import {
+  checkAuthAndProject,
+  checkConfig,
+  checkDependencies,
+  checkScan,
+  discoverDependencyRepos,
+  DoctorCollector,
+  DoctorReport,
+} from "./doctor";
 import { ApiDiffResult, diffOpenApiScoped, formatDiffText } from "../../../src/openapi/diff";
 import { RetryEvent } from "../../../src/apifox/client";
 
@@ -51,6 +60,30 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           throw new CliError("INVALID_ARGUMENT", "--baseline / --check 仅用于 export 命令", 2);
         }
         break;
+      case "doctor": {
+        if (options.check || options.baseline) {
+          throw new CliError("INVALID_ARGUMENT", "--baseline / --check 仅用于 export 命令", 2);
+        }
+        const analyzed = await analyzeSelected(resolved, options, controller.signal);
+        const repos = await discoverDependencyRepos(resolved);
+        result = await doctorResult(resolved, analyzed, repos, controller.signal);
+        warnings = [...diagnosticMessages(resolved.diagnostics), ...analyzed.warnings];
+        // 有 FAIL 时退出码 1（不占用现有 2–6 语义化退出码），其余（含 WARN）为 0。
+        // 走失败信封，保证信封 ok 与退出码一致（避免 ok:true 却 exit 1 的歧义）。
+        const report = result as DoctorReport;
+        if (!report.ok) {
+          const failed = report.checks.filter((item) => item.status === "fail");
+          throw new CliError(
+            "DOCTOR_CHECKS_FAILED",
+            `doctor 检出 ${failed.length} 项阻断问题：${failed.map((item) => item.name).join("、")}`,
+            1,
+            false,
+            undefined,
+            report
+          );
+        }
+        break;
+      }
       case "scan": {
         const analyzed = await analyzeSelected(resolved, options, controller.signal);
         ensureEndpoints(analyzed, options);
@@ -171,6 +204,11 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
     return 0;
   } catch (error) {
     const cliError = toCliError(error);
+    // doctor 的失败信封本身就是体检报告（error.details 是 DoctorReport），
+    // 文本模式要把逐项结论打出来，而不是只报一行汇总。
+    if (options?.command === "doctor" && cliError.code === "DOCTOR_CHECKS_FAILED" && (options.format ?? requestedFormat) !== "json") {
+      writeText(formatDoctorReport(cliError.details as DoctorReport));
+    }
     if ((options?.format ?? requestedFormat) !== "json" && isBreakingDiff(cliError)) {
       writeText(formatDiffText(cliError.details as ApiDiffResult));
     }
@@ -407,6 +445,27 @@ async function confirmSync(
   }
 }
 
+/**
+ * doctor：逐项体检（只读）。鉴权/项目归属失败不中断其余检查——
+ * 用户最需要的是「一次看到所有问题」，而不是修一个再撞下一个。
+ */
+async function doctorResult(
+  resolved: ResolvedConfigResult,
+  analyzed: ProjectAnalysisResult,
+  repos: string[],
+  signal: AbortSignal
+): Promise<DoctorReport> {
+  const collector = new DoctorCollector();
+  checkConfig(resolved, collector);
+  if (signal.aborted) {
+    throw new CliError("CANCELLED", "操作已取消", 130);
+  }
+  await checkAuthAndProject(resolved, collector);
+  checkDependencies(analyzed, collector, repos);
+  checkScan(analyzed, collector);
+  return collector.report();
+}
+
 function configResult(resolved: ResolvedConfigResult, projectSource: "default" | "cli"): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(resolved.config)) {
@@ -495,6 +554,19 @@ function outputFailure(
   process.stderr.write(`api2apifox: ${error.message}\n`);
 }
 
+/** doctor 体检报告的文本渲染：成功与失败信封共用 */
+function formatDoctorReport(report: DoctorReport): string {
+  const label = { ok: "OK", warn: "WARN", fail: "FAIL" } as const;
+  const lines = report.checks.map((check) => {
+    const head = `[${label[check.status]}] ${check.name}: ${check.message}`;
+    return check.hint ? `${head}\n        建议: ${check.hint}` : head;
+  });
+  const fail = report.checks.filter((item) => item.status === "fail").length;
+  const warn = report.checks.filter((item) => item.status === "warn").length;
+  const summary = report.ok ? "体检通过" : "体检发现阻断项";
+  return `${summary}（${fail} FAIL / ${warn} WARN）\n${lines.join("\n")}`;
+}
+
 function formatTextResult(command: CliOptions["command"], result: unknown, warnings: string[]): string {
   const value = result as Record<string, unknown>;
   const warningText = warnings.length ? `\n警告:\n${warnings.map((item) => `- ${item}`).join("\n")}` : "";
@@ -515,6 +587,9 @@ function formatTextResult(command: CliOptions["command"], result: unknown, warni
     const reportText = sync.reportPath ? `\n同步报告:${sync.reportPath}` : "";
     const deletionText = sync.deletions?.hasDeletions ? `\n${deletionPreviewSummary(sync.deletions)}` : "";
     return `${base}${deletionText}${reportText}${warningText}`;
+  }
+  if (command === "doctor") {
+    return `${formatDoctorReport(result as DoctorReport)}${warningText}`;
   }
   return `${JSON.stringify(result, null, 2)}${warningText}`;
 }
@@ -625,6 +700,7 @@ function helpText(command?: CliOptions["command"]): string {
   export   生成 OpenAPI JSON 文件（只读，不联网）
   sync     --dry-run 预检，或真正同步到 Apifox
   config   输出最终配置及其来源（Token 只显示是否已配置）
+  doctor   只读体检：配置、令牌、项目归属、依赖发现与干跑扫描
 
 公共参数:
 ${COMMON_HELP}
@@ -639,7 +715,7 @@ ${HELP_FLAG}
   -v, --version             显示版本
 
 退出码:
-  0 成功        2 参数/配置/确认错误   3 没有 Java 文件或目标接口
+  0 成功        1 doctor 检出 FAIL   2 参数/配置/确认错误   3 没有 Java 文件或目标接口
   4 鉴权/权限   5 网络/超时/服务错误   6 导入部分失败或检测到破坏性 API 变更
   7 本地 I/O 或内部错误              130 取消
 
@@ -721,6 +797,20 @@ Token 只显示是否已配置，不输出明文。
 选项:
 ${COMMON_HELP}
 ${HELP_FLAG}`;
+    case "doctor":
+      return `api2apifox doctor [options]
+
+只读体检：逐项检查配置、令牌鉴权、项目归属、依赖发现与干跑扫描，
+输出 OK / WARN / FAIL 与修复建议。绝不写入 Apifox。
+
+选项:
+${COMMON_HELP}
+${FILTER_HELP}
+  --project-id <id>         待校验的 Apifox 项目 ID
+  --token <token>           Apifox 访问令牌，推荐改用 API2APIFOX_TOKEN 环境变量
+${HELP_FLAG}
+
+退出码：全部 OK / 仅有 WARN 为 0；存在 FAIL 为 1。`;
   }
 }
 

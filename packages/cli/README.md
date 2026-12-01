@@ -25,7 +25,10 @@ api2apifox export --project . --baseline openapi.old.json --check --format json
 api2apifox sync --project . --project-id 123456 --dry-run --format json
 API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes --format json
 api2apifox config --project . --format json
+api2apifox doctor --project . --format json
 ```
+
+首次接入先跑 `doctor`：只读体检配置、令牌鉴权、项目归属、依赖发现与干跑扫描，逐项给 `OK`/`WARN`/`FAIL` 与修复建议（仅发 GET，不写 Apifox）。全部通过或仅有 WARN 退出码 0；存在 FAIL 退出码 1、`error.code = DOCTOR_CHECKS_FAILED`。
 
 `sync` 真正写入 Apifox 时必须在交互终端确认，或显式传入 `--yes`。非交互环境不会等待输入。
 

@@ -16,6 +16,7 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 | `export` | 生成 OpenAPI 3.0 JSON 文件；`--stdout` 直接输出到标准输出 | 否 |
 | `sync` | `--dry-run` 预检；否则真正同步到 Apifox | dry-run 否 |
 | `config` | 输出最终配置及每个字段的来源 | 否 |
+| `doctor` | 只读体检：配置、令牌、项目归属、依赖发现、干跑扫描 | 是（仅 GET） |
 
 `api2apifox <command> --help` 查看该命令的完整参数。
 
@@ -111,6 +112,24 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes -
 ```bash
 api2apifox config --project . --format json
 ```
+
+### doctor
+
+只读体检，逐项给出 `OK` / `WARN` / `FAIL` 与修复建议，绝不调用 `import-openapi`：
+
+| 检查项 | 内容 |
+|---|---|
+| `config` | `.api2apifox.json` 是否可读、include/exclude 是否可用 |
+| `auth` | 调 `GET /v1/teams` 验证令牌；401/403/网络错误分别给指引（不回显 token） |
+| `project` | 配置的 `projectId` 是否在当前令牌可见项目里；不在时列出可见项目 |
+| `dependencies` | 发现的本地 Maven 仓库与依赖解析告警数 |
+| `scan` | 干跑扫描计数（Java 文件 / 接口 / 模型 / 告警） |
+
+```bash
+api2apifox doctor --project . --format json
+```
+
+JSON 信封：全部 OK 或仅有 WARN 时为成功信封（`result.checks[]`）；存在 FAIL 时为失败信封，`error.code = DOCTOR_CHECKS_FAILED`，逐项结果在 `error.details.checks[]`，退出码 1。
 
 ## 配置文件 `.api2apifox.json`
 
@@ -237,6 +256,7 @@ api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**
 | 码 | 含义 |
 |---|---|
 | 0 | 成功 |
+| 1 | `doctor` 检出 FAIL |
 | 2 | 参数、配置或确认错误 |
 | 3 | 没有 Java 文件或目标接口 |
 | 4 | Apifox 鉴权或权限错误 |
@@ -260,6 +280,7 @@ api2apifox scan --project . --include "**/src/main/java/**/*.java" --exclude "**
 | 筛选没命中 | `NO_ENDPOINT_MATCHED` | `--endpoint` 路径要与 OpenAPI 展示一致（带 `/`、方法大写） |
 | sync 要求确认 | `CONFIRMATION_REQUIRED` | 非交互环境没有 `--yes` |
 | 缺 token/项目 ID | `TOKEN_REQUIRED` / `PROJECT_ID_REQUIRED` | 配环境变量或 `--project-id` |
+| 首次接入不知哪环断了 | `DOCTOR_CHECKS_FAILED` | 先跑 `api2apifox doctor --project .`，按逐项建议修复 |
 | Apifox 拒绝 | `APIFOX_AUTH_FAILED`（401）/ `APIFOX_FORBIDDEN`（403/404） | token 失效或无项目权限 |
 | 覆盖已存在文件 | `OUTPUT_EXISTS` | 用 `--force` 显式覆盖 |
 | 同步超时 | `REQUEST_TIMEOUT` | 先查询目标项目，确认后再决定是否重试 |

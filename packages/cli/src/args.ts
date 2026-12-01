@@ -2,7 +2,7 @@ import { parseArgs, ParseArgsConfig } from "node:util";
 import { ConflictBehavior } from "../../../src/core/types";
 import { CliError } from "./errors";
 
-export type CommandName = "scan" | "export" | "sync" | "config";
+export type CommandName = "scan" | "export" | "sync" | "config" | "doctor";
 
 export interface CliOptions {
   command?: CommandName;
@@ -218,7 +218,7 @@ function hasOption(args: string[], name: string): boolean {
 }
 
 function isCommand(value: string): value is CommandName {
-  return value === "scan" || value === "export" || value === "sync" || value === "config";
+  return value === "scan" || value === "export" || value === "sync" || value === "config" || value === "doctor";
 }
 
 /** --tag / --path-prefix 只取非空白值；全空视为参数错误而不是「筛不到」 */
