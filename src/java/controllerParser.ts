@@ -1,7 +1,7 @@
 import { collectAnnotations, parseArgsText } from "./annotation";
 import { CstNode, childAll, childNode, findAll, isCstNode, nodeJavadoc, nodeText, tokenImage, typeNameOf } from "./cst";
 import { parseJavadoc } from "./javadoc";
-import { parseTypeText, resolveTypeBinding, simpleName, substituteTypeText, TypeBindings, TypeRef } from "./typeText";
+import { parseTypeText, simpleName, substituteTypeRef, substituteTypeText, TypeBindings, TypeRef } from "./typeText";
 import { entriesForFile, HelperProperties } from "../config/helperProperties";
 import { evalCondition, evalRuleValue, RuleContext } from "./ruleEval";
 import { normalizeStatus } from "./httpStatus";
@@ -689,9 +689,9 @@ function superTypeChain(root: TypeSite, sites: Map<string, TypeSite>): ChainEntr
         typeParamsOfSite(sup).forEach((param, i) => {
           const arg = ref.args[i];
           if (arg) {
-            // 实参里的形参沿用当前层的绑定(多级继承:Mid<U> 的 U 已绑定为 User)
-            const inherited = resolveTypeBinding(arg.name, entry.bindings);
-            bindings.set(param, inherited && !arg.args.length ? inherited : arg);
+            // 组合实参也要实例化:Mid<U> extends Base<List<U>> / Base<U[]> 时,
+            // 先把实参内部的形参按当前层绑定替换、合并数组维度,再绑定到父类型形参(Q-7)。
+            bindings.set(param, substituteTypeRef(arg, entry.bindings));
           }
         });
         const item: ChainEntry = { site: sup, bindings };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseTypeText, substituteTypeText, typeRefText, TypeBindings } from "../java/typeText";
+import { parseTypeText, substituteTypeRef, substituteTypeText, typeRefText, TypeBindings } from "../java/typeText";
 
 const bindingsOf = (entries: [string, string][]): TypeBindings =>
   new Map(entries.map(([name, text]) => [name, parseTypeText(text)]));
@@ -75,4 +75,20 @@ test("substituteTypeText:注解与限定名里的同名片段不被替换", () =
   assert.equal(substituteTypeText("List<@Valid T>", bindings, ["T"]).text, "List<@Valid User>");
   assert.equal(substituteTypeText("a.T.B", bindings, ["T"]).text, "a.T.B");
   assert.equal(substituteTypeText("@T T", bindings, ["T"]).text, "@T User");
+});
+
+/* ---------- Q-7:substituteTypeRef 结构化替换 ---------- */
+
+test("substituteTypeRef:组合实参内部形参递归替换并合并数组维度", () => {
+  const bindings = new Map<string, any>([["U", { name: "com.example.User", args: [], dims: 0 }]]);
+  assert.equal(typeRefText(substituteTypeRef(parseTypeText("java.util.List<U>"), bindings)), "java.util.List<com.example.User>");
+  assert.equal(typeRefText(substituteTypeRef(parseTypeText("U[]"), bindings)), "com.example.User[]");
+  assert.equal(typeRefText(substituteTypeRef(parseTypeText("java.util.Map<String, java.util.List<U>>"), bindings)), "java.util.Map<String, java.util.List<com.example.User>>");
+});
+
+test("substituteTypeRef:未命中绑定 / 限定名 / 自引用不误替换", () => {
+  const bindings = new Map<string, any>([["U", { name: "V", args: [], dims: 0 }], ["V", { name: "V", args: [], dims: 0 }]]);
+  assert.equal(typeRefText(substituteTypeRef(parseTypeText("U"), bindings)), "U", "自引用链保持原样");
+  assert.equal(typeRefText(substituteTypeRef(parseTypeText("a.b.U"), bindings)), "a.b.U", "限定名不是形参");
+  assert.equal(typeRefText(substituteTypeRef(parseTypeText("Z"), bindings)), "Z", "未命中保持原样");
 });
