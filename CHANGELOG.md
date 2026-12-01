@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `api2apifox watch` 监听模式（#51）：递归监听项目内 `*.java` 变更（口径与扫描 `include`/`exclude` 一致，`target`/`build`/隐藏目录除外），防抖（默认 800ms）合并批量保存，变更后自动重新执行 `export` 或 `sync`（`--command export|sync`，默认 export）。单轮解析/同步报错只打印诊断并继续监听，不退出；运行中再次变更合并到下一轮，不并发；`Ctrl+C` 优雅退出并打印成功/失败轮次与变更文件数，`--watch-max-runs <n>` 供 CI/测试在 N 轮后正常退出。每轮走既有全量分析（增量解析留给 #9/#47），变更文件数仅用于状态展示。`sync` 模式每轮自动写 Apifox，必须显式 `-y/--yes`（或先 `--dry-run`），且不做删除同步（`deleteUnmatchedResources` 被忽略并提示），删除仍需单独跑一次 `sync`
 - Gradle 项目依赖解析（#41）：解析 `build.gradle(.kts)` 的 `implementation`/`api`/`compileOnly`/`runtimeOnly` 依赖（字符串 `"g:a:v"` 与 `group/name/version` map 两种写法），从 `~/.gradle/caches/modules-2/files-2.1`（或 `GRADLE_USER_HOME`）定位 jar 并纳入类型索引；排除 `-sources`/`-javadoc`，显式版本优先、缺失时回退缓存最新版本；动态版本（`+`/`latest.integration`）与变量拼接版本给出 warning，不静默丢类型。与 Maven 通道并列，同名坐标 Maven 优先；Maven 项目产物零变化
 - 多模块 Maven 工作区兄弟模块 `target/classes` 兜底类型解析（#42）：`discoverWorkspaceModuleClassDirs` 遍历工作区 `pom.xml`，把各模块已构建的 `target/classes`（或 `<build><outputDirectory>` 字面量）作为目录型类站点加入类型索引；同名类以本地仓库 jar 优先（版本确定性），目录仅在 jar 未命中时兜底。未构建模块给出 warning 不阻断；新增配置键 `workspaceModules`（扩展 `apifoxHelper.workspaceModules`，默认开启）。多模块项目无需 `mvn install` 即可还原跨模块 DTO 字段；单模块/未构建项目产物零差异
 - 继承接口/抽象基类的泛型形参按具体类型实例化（#14）：`abstract class BaseController<T>` 的方法签名中引用 `T` 时，具体 Controller 写 `extends BaseController<User>` 即输出 `User` 与对应的 `$ref`，支持参数、请求体、返回类型与 `@ApiResponse` 额外响应体；多级继承逐级传递实参（`Mid<U> extends Base<U>` + `XController extends Mid<User>`）、可跨抽象基类与接口、嵌套泛型（`Base<List<User>>` 展开为数组）与多形参（`Map<K, List<V>>`）。继承时未给实参的形参无法推断，按原样保留并在 `warnings` 明示「泛型形参 T 未绑定」；非泛型继承的产物零差异

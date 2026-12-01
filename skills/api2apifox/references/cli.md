@@ -17,6 +17,7 @@ node "<本 Skill 目录>/scripts/api2apifox.mjs" <command> [options]
 | `sync` | `--dry-run` 预检；否则真正同步到 Apifox | dry-run 否 |
 | `config` | 输出最终配置及每个字段的来源 | 否 |
 | `doctor` | 只读体检：配置、令牌、项目归属、依赖发现、干跑扫描 | 是（仅 GET） |
+| `watch` | 监听 Java 源码变更，防抖后自动重新 `export` / `sync` | 取决于 `--command` |
 
 `api2apifox <command> --help` 查看该命令的完整参数。
 
@@ -130,6 +131,28 @@ api2apifox doctor --project . --format json
 ```
 
 JSON 信封：全部 OK 或仅有 WARN 时为成功信封（`result.checks[]`）；存在 FAIL 时为失败信封，`error.code = DOCTOR_CHECKS_FAILED`，逐项结果在 `error.details.checks[]`，退出码 1。
+
+### watch
+
+监听项目内 `*.java` 变更，防抖后自动重新执行 `export` 或 `sync`（`--command export|sync`，默认 export；`--watch-command` 是同一参数的别名）。
+
+| 参数 | 说明 |
+|---|---|
+| `--command <export\|sync>` | 每轮执行的动作，默认 `export` |
+| `--watch-debounce <ms>` | 变更合并窗口，默认 800 |
+| `--watch-max-runs <n>` | 最多执行轮次，`0` = 一直监听（默认 0） |
+| `-y, --yes` | `--command sync` 每轮自动写入 Apifox，必须显式传入（`--dry-run` 可先预检） |
+| `--project-id` / `--token` | `--command sync` 的目标项目与令牌 |
+
+```bash
+api2apifox watch --project . --command export --output openapi.gen.json --force
+API2APIFOX_TOKEN=APS_xxx api2apifox watch --project . --command sync --project-id 123456 --yes
+```
+
+- 监听口径与 `export`/`sync` 的 `include`/`exclude` 一致，`target`/`build`/隐藏目录不触发。
+- 单轮解析/同步报错只打印诊断并继续监听；`Ctrl+C` 优雅退出并打印成功/失败轮次与变更文件数。
+- 每轮为全量分析（增量解析见 #9/#47），变更文件数只用于状态展示。
+- watch 不执行删除同步：配置了 `deleteUnmatchedResources` 也会被忽略并提示，删除请单独跑一次 `sync`。
 
 ## 配置文件 `.api2apifox.json`
 

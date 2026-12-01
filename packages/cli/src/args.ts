@@ -2,7 +2,7 @@ import { parseArgs, ParseArgsConfig } from "node:util";
 import { ConflictBehavior } from "../../../src/core/types";
 import { CliError } from "./errors";
 
-export type CommandName = "scan" | "export" | "sync" | "config" | "doctor";
+export type CommandName = "scan" | "export" | "sync" | "config" | "doctor" | "watch";
 
 export interface CliOptions {
   command?: CommandName;
@@ -51,6 +51,12 @@ export interface CliOptions {
   openapiInfoVersion?: string;
   /** 同 method+path 条件路由(params/headers)被 dedupe 丢弃时的文档化方式 */
   conditionDocMode?: "off" | "description" | "query";
+  /** watch 专用:每轮执行的动作(export / sync),默认 export */
+  watchAction: "export" | "sync";
+  /** watch 专用:防抖窗口(毫秒),默认 800 */
+  watchDebounceMs: number;
+  /** watch 专用:最多执行轮次(测试/CI 用);0 表示一直监听 */
+  watchMaxRuns: number;
 }
 
 const conflictBehaviors: ConflictBehavior[] = ["OVERWRITE_EXISTING", "AUTO_MERGE", "KEEP_EXISTING", "CREATE_NEW"];
@@ -91,6 +97,12 @@ const argumentOptions = {
   "no-update-folder": { type: "boolean" },
   "delete-unmatched-resources": { type: "boolean" },
   "keep-unmatched-resources": { type: "boolean" },
+  // watch 的每轮动作：issue #51 里写作 --command，同时保留 --watch-command 以免与
+  // 位置参数 <command> 混淆的调用方无处可去。
+  command: { type: "string" },
+  "watch-command": { type: "string" },
+  "watch-debounce": { type: "string" },
+  "watch-max-runs": { type: "string" },
 } as const satisfies NonNullable<ParseArgsConfig["options"]>;
 
 type ParsedArguments = ReturnType<typeof parseArgs<{ options: typeof argumentOptions }>>;
@@ -164,7 +176,27 @@ export function parseCliArgs(argv: string[]): CliOptions {
     conditionDocMode: parseConditionDocMode(parsed.values["condition-doc-mode"]),
     updateFolderOfChangedEndpoint: parsed.values["no-update-folder"] ? false : parsed.values["update-folder"] ? true : undefined,
     deleteUnmatchedResources: parseDeleteUnmatchedResources(parsed.values),
+    watchAction: parseWatchAction(parsed.values["watch-command"] ?? parsed.values["command"]),
+    watchDebounceMs:
+      parsed.values["watch-debounce"] === undefined
+        ? 800
+        : parseNonNegativeInteger(parsed.values["watch-debounce"], "--watch-debounce"),
+    watchMaxRuns:
+      parsed.values["watch-max-runs"] === undefined
+        ? 0
+        : parseNonNegativeInteger(parsed.values["watch-max-runs"], "--watch-max-runs"),
   };
+}
+
+/** watch 的每轮动作:只允许 export / sync(scan 不产产物、config 无需监听) */
+function parseWatchAction(raw: string | undefined): "export" | "sync" {
+  if (raw === undefined) {
+    return "export";
+  }
+  if (raw !== "export" && raw !== "sync") {
+    throw new CliError("INVALID_ARGUMENT", "--command / --watch-command 只支持 export 或 sync", 2);
+  }
+  return raw;
 }
 
 /**
@@ -218,7 +250,9 @@ function hasOption(args: string[], name: string): boolean {
 }
 
 function isCommand(value: string): value is CommandName {
-  return value === "scan" || value === "export" || value === "sync" || value === "config" || value === "doctor";
+  return (
+    value === "scan" || value === "export" || value === "sync" || value === "config" || value === "doctor" || value === "watch"
+  );
 }
 
 /** --tag / --path-prefix 只取非空白值；全空视为参数错误而不是「筛不到」 */

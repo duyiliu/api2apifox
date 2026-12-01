@@ -26,6 +26,7 @@ api2apifox sync --project . --project-id 123456 --dry-run --format json
 API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes --format json
 api2apifox config --project . --format json
 api2apifox doctor --project . --format json
+api2apifox watch --project . --command export --output openapi.gen.json --force
 ```
 
 首次接入先跑 `doctor`：只读体检配置、令牌鉴权、项目归属、依赖发现与干跑扫描，逐项给 `OK`/`WARN`/`FAIL` 与修复建议（仅发 GET，不写 Apifox）。全部通过或仅有 WARN 退出码 0；存在 FAIL 退出码 1、`error.code = DOCTOR_CHECKS_FAILED`。
@@ -68,6 +69,26 @@ API2APIFOX_TOKEN=APS_xxx api2apifox sync --project . --project-id 123456 --yes \
 - 预览结果同时出现在 JSON 信封的 `result.deletions`（`endpoints[]` / `schemas[]` / `hasDeletions`）。
 - **只在「整个工作区 + 默认扫描范围」时生效**：`--file` / `--endpoint` 等局部同步，以及用 `--include` / `--exclude` 收窄了扫描范围的同步，都会自动关闭删除（`warnings` 与 stderr 里会说明），否则会删掉这次没覆盖到的接口与模型。
 - `--dry-run` 仍然完全不联网：不预览、不导入。
+
+## 监听模式（watch）
+
+改完 Controller 不想手动重跑时，用 `watch` 监听源码变更并自动重新 export / sync：
+
+```bash
+# 终端 dev loop：改文件 → 自动重写 OpenAPI
+api2apifox watch --project . --command export --output openapi.gen.json --force
+
+# agent 循环：改文件 → 自动同步到 Apifox（必须显式 --yes）
+API2APIFOX_TOKEN=APS_xxx api2apifox watch --project . --command sync \
+  --project-id 123456 --yes
+```
+
+- 递归监听项目内 `*.java`，扫描口径与 `export`/`sync` 的 `include`/`exclude` 一致；`target`/`build`/隐藏目录不触发。
+- 防抖默认 800ms（`--watch-debounce`），一个窗口内的多次保存合并成一轮；运行中再次变更排到下一轮，不并发。
+- 单轮解析/同步报错只打印诊断并继续监听，改好文件后自动恢复；`Ctrl+C` 优雅退出并打印成功/失败轮次与变更文件数。
+- 每轮都是**全量分析**（增量解析留给 #9/#47），变更文件数只用于状态展示。
+- `--command sync` 每轮自动写 Apifox，必须显式 `-y/--yes`；`--dry-run` 可先预检。watch **不做删除同步**：即使配置了 `deleteUnmatchedResources` 也会被忽略并提示，需要删除请单独跑一次 `sync`。
+- `--watch-max-runs <n>` 在 N 轮后正常退出，供 CI/测试使用（默认 0 = 一直监听）。
 
 ## 同步结果报告页
 
