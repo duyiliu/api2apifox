@@ -93,6 +93,32 @@ export function substituteTypeText(
 }
 
 /**
+ * 对 TypeRef 递归做泛型形参替换(与 substituteTypeText 同口径,但作用于结构化类型):
+ *  - 名字命中绑定 → 用绑定值替换,并把外层数组维度并入(`U[]` 且 `U = User` → `User[]`);
+ *  - 泛型实参递归替换(`List<U>` → `List<User>`);
+ *  - 限定名 / 未命中绑定 / 自引用保持原样,不误替换。
+ * 用于多级继承时把「组合实参」(`Base<List<U>>` / `Base<U[]>`)沿链实例化后再绑定到下一层。
+ */
+export function substituteTypeRef(t: TypeRef, bindings: TypeBindings | undefined, seen: Set<string> = new Set()): TypeRef {
+  const isVariable = !t.name.includes(".") && !t.wildcard;
+  const bound = isVariable ? resolveTypeBinding(t.name, bindings) : undefined;
+  if (bound && !seen.has(t.name)) {
+    const nextSeen = new Set(seen).add(t.name);
+    const resolved: TypeRef = {
+      ...bound,
+      args: bound.args.map((a) => substituteTypeRef(a, bindings, nextSeen)),
+      dims: bound.dims + t.dims,
+    };
+    // 通配符/维度以绑定值为准,仅合并外层维度;数组维度叠加已在 dims 完成
+    return resolved;
+  }
+  if (!t.args.length) {
+    return t;
+  }
+  return { ...t, args: t.args.map((a) => substituteTypeRef(a, bindings, seen)) };
+}
+
+/**
  * 沿绑定链求形参的最终实参(`T -> U -> User` 返回 `User`)。
  * 未绑定、自引用(`T -> T`)或链最终仍停在形参上时返回 undefined(未实例化)。
  */

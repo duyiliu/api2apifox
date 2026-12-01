@@ -551,3 +551,65 @@ public class UserController extends BaseController<User> {
   assert.equal(gets[0].declaringType, undefined);
   assert.ok(gets[0].fsPath.endsWith("UserController.java"));
 });
+
+/* ---------- Q-7:组合实参沿继承链的递归实例化 ---------- */
+
+/** 基类返回 T;中间层用组合实参继承;具体 Controller 给出最终类型 */
+function chainReturn(returnType: string, midExtends: string, concreteExtends: string) {
+  const res = analyze(
+    files(
+      [
+        "/q/Base.java",
+        `package com.example;
+${SPRING_IMPORTS}
+public abstract class Base<T> {
+  @GetMapping("/list")
+  public ${returnType} list() { return null; }
+}
+`,
+      ],
+      [
+        "/q/Mid.java",
+        `package com.example;
+
+public abstract class Mid<U> ${midExtends} { }
+`,
+      ],
+      [
+        "/q/UserController.java",
+        `package com.example;
+${SPRING_IMPORTS}
+@RestController
+@RequestMapping("/u")
+public class UserController ${concreteExtends} { }
+`,
+      ]
+    ),
+    { title: "t" }
+  );
+  return res;
+}
+
+test("Q-7:中间层组合实参 Base<List<U>> 递归实例化为 List<String>,不残留 U", () => {
+  const res = chainReturn("T", "extends Base<java.util.List<U>>", "extends Mid<String>");
+  assert.equal(res.endpoints[0].returnType, "java.util.List<String>");
+  assert.ok(!res.warnings.some((w) => w.includes("未识别的类型 U")), "不得残留未识别 U: " + res.warnings.join("|"));
+});
+
+test("Q-7:中间层数组实参 Base<U[]> 合并维度输出 String[],不静默丢维度", () => {
+  const res = chainReturn("T", "extends Base<U[]>", "extends Mid<String>");
+  assert.equal(res.endpoints[0].returnType, "String[]");
+});
+
+test("Q-7:三层嵌套组合实参 Base<Map<String, List<U>>> 逐层替换", () => {
+  const res = chainReturn("T", "extends Base<java.util.Map<String, java.util.List<U>>>", "extends Mid<String>");
+  assert.equal(res.endpoints[0].returnType, "java.util.Map<String, java.util.List<String>>");
+});
+
+test("Q-7 回归:中间层裸形参 Base<U> 与包装 List<T> 行为不变", () => {
+  assert.equal(chainReturn("T", "extends Base<U>", "extends Mid<String>").endpoints[0].returnType, "String");
+  assert.equal(
+    chainReturn("java.util.List<T>", "extends Base<U>", "extends Mid<String>").endpoints[0].returnType,
+    "java.util.List<String>"
+  );
+});
